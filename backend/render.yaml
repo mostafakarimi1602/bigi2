@@ -1,0 +1,37 @@
+# Render Blueprint specification for BIGI GPT
+# Deploy both Web Service and PostgreSQL Database automatically on Render
+
+databases:
+  - name: bigi-gpt-db
+    databaseName: bigigpt_db
+    user: bigigpt_user
+    plan: free
+    region: frankfurt
+
+services:
+  - type: web
+    name: bigi-gpt-backend
+    env: node
+    plan: free
+    region: frankfurt
+    rootDir: backend
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: 10000
+      - key: DATABASE_URL
+        fromDatabase:
+          name: bigi-gpt-db
+          property: connectionString
+      - key: JWT_SECRET
+        generateValue: true
+      - key: GROQ_API_KEY
+        sync: false # Set securely in Render dashboard
+      - key: GROQ_CHAT_MODEL
+        value: llama-3.3-70b-versatile
+      - key: GROQ_VISION_MODEL
+        value: llama-3.2-11b-vision-preview

@@ -1,0 +1,381 @@
+# مستندات فنی و راهنمای کامل Backend و دیتابیس Render برای BIGI GPT
+
+این سند شامل مشخصات فنی، معماری دیتابیس PostgreSQL، مسیرهای API احراز هویت (Authentication)، و راهنمای راه‌اندازی و دیپلوی روی سرویس **Render** می‌باشد.
+
+---
+
+## ۱. معماری کلی سیستم (System Architecture)
+
+پروژه **BIGI GPT** از یک معماری تفکیک‌شده کلاینت-سرور با استانداردهای Production-Ready بهره می‌برد:
+
+```
+┌─────────────────────────────────────────────────────────┐
+│                    Android Application                  │
+│  - Jetpack Compose M3 UI (Dark Cyberpunk Theme)         │
+│  - Retrofit + OkHttp + Moshi (JWT Bearer Auth)          │
+│  - AuthPreferences (Local Encrypted/Private Storage)     │
+└────────────────────────────┬────────────────────────────┘
+                             │ HTTPS (JSON API)
+                             ▼
+┌─────────────────────────────────────────────────────────┐
+│                 Node.js Express Backend                 │
+│  - Helmet Security & CORS Configured                    │
+│  - bcryptjs Password Hashing (Salt Rounds = 10)         │
+│  - jsonwebtoken (30-day JWT signed with JWT_SECRET)    │
+│  - RESTful Auth Endpoints & Health Check                │
+└────────────────────────────┬────────────────────────────┘
+                             │ SSL Connection Pool (pg)
+                             ▼
+┌─────────────────────────────────────────────────────────┐
+│            Render PostgreSQL Managed Database           │
+│  - Tables: users, conversations, messages, requests     │
+│  - Indexes on email, user_id, conversation_id           │
+│  - Auto-migration on server boot                        │
+└─────────────────────────────────────────────────────────┘
+```
+
+---
+
+## ۲. متغیرهای محیطی (Environment Variables)
+
+برای دیپلوی روی Render یا اجرای محلی، این متغیرها در فایل `.env` یا در تب **Environment** داشبورد Render تنظیم می‌شوند:
+
+| نام متغیر | توضیحات | مقدار نمونه |
+| :--- | :--- | :--- |
+| `PORT` | پورت سرور Express (به‌طور خودکار توسط Render تنظیم می‌شود) | `5000` یا `10000` |
+| `NODE_ENV` | محیط اجرای برنامه | `production` |
+| `DATABASE_URL` | آدرس اتصال به PostgreSQL در Render | `postgres://user:pass@dpg-xxx.render.com/bigigpt_db` |
+| `JWT_SECRET` | کلید مخفی برای امضا و اعتبارسنجی توکن‌های JWT | یک رشته تصادفی و امن (حداقل ۳۲ کاراکتر) |
+| `GROQ_API_KEY` | کلید دسترسی به سرویس هوش مصنوعی Groq | `gsk_...` |
+| `GROQ_CHAT_MODEL` | مدل زبانی چت | `llama-3.3-70b-versatile` |
+| `GROQ_VISION_MODEL` | مدل تحلیل تصاویر چندرسانه‌ای | `llama-3.2-11b-vision-preview` |
+
+---
+
+## ۳. طرح دیتابیس (Database Schema)
+
+کدهای ساخت جداول در فایل `/backend/schema.sql` و همچنین به‌صورت خودکار در تابع `initDatabase()` در `/backend/src/config/db.js` پیاده‌سازی شده‌اند:
+
+### جدول کاربران (`users`)
+```sql
+CREATE TABLE IF NOT EXISTS users (
+    id SERIAL PRIMARY KEY,
+    name VARCHAR(120) NOT NULL,
+    email VARCHAR(255) UNIQUE NOT NULL,
+    password_hash VARCHAR(255) NOT NULL,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);
+```
+
+### جدول مکالمات (`conversations`)
+```sql
+CREATE TABLE IF NOT EXISTS conversations (
+    id SERIAL PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    title VARCHAR(255) DEFAULT 'New Conversation',
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+```
+
+### جدول پیام‌ها (`messages`)
+```sql
+CREATE TABLE IF NOT EXISTS messages (
+    id SERIAL PRIMARY KEY,
+    conversation_id INTEGER REFERENCES conversations(id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    sender VARCHAR(20) NOT NULL CHECK (sender IN ('user', 'assistant', 'system')),
+    content TEXT NOT NULL,
+    image_url TEXT,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+```
+
+---
+
+## ۴. مستندات کامل API احراز هویت (Authentication Endpoints)
+
+تمام پاسخ‌ها با قالب استاندارد JSON ارسال می‌شوند.
+
+### ۴.۱. ثبت‌نام کاربر جدید (`POST /api/auth/register`)
+
+این متد برای ایجاد کاربر جدید در دیتابیس استفاده می‌شود. رمز عبور قبل از ذخیره‌سازی با الگوریتم bcrypt و salt rounds=10 هش می‌شود.
+
+- **URL:** `/api/auth/register`
+- **Method:** `POST`
+- **Headers:** `Content-Type: application/json`
+- **Request Body:**
+```json
+{
+  "name": "علی رضایی",
+  "email": "ali@example.com",
+  "password": "mypassword123"
+}
+```
+
+- **پاسخ موفق (HTTP 201 Created):**
+```json
+{
+  "success": true,
+  "message": "ثبت‌نام با موفقیت انجام شد.",
+  "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
+  "user": {
+    "id": 1,
+    "name": "علی رضایی",
+    "email": "ali@example.com",
+    "created_at": "2026-09-17T10:30:00.000Z"
+  }
+}
+```
+
+- **خطای اعتبارسنجی ورودی (HTTP 400 Bad Request):**
+```json
+{
+  "success": false,
+  "error": "رمز عبور باید حداقل ۶ کاراکتر باشد."
+}
+```
+
+- **خطای ایمیل تکراری (HTTP 409 Conflict):**
+```json
+{
+  "success": false,
+  "error": "کاربری با این ایمیل قبلاً ثبت‌نام کرده است."
+}
+```
+
+---
+
+### ۴.۲. ورود به حساب کاربری (`POST /api/auth/login`)
+
+بررسی وجود ایمیل و مقایسه امن رمز عبور هش‌شده با bcrypt.
+
+- **URL:** `/api/auth/login`
+- **Method:** `POST`
+- **Headers:** `Content-Type: application/json`
+- **Request Body:**
+```json
+{
+  "email": "ali@example.com",
+  "password": "mypassword123"
+}
+```
+
+- **پاسخ موفق (HTTP 200 OK):**
+```json
+{
+  "success": true,
+  "message": "ورود موفقیت‌آمیز بود.",
+  "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
+  "user": {
+    "id": 1,
+    "name": "علی رضایی",
+    "email": "ali@example.com",
+    "created_at": "2026-09-17T10:30:00.000Z"
+  }
+}
+```
+
+- **خطای ورود / مشخصات نامعتبر (HTTP 401 Unauthorized):**
+```json
+{
+  "success": false,
+  "error": "ایمیل یا رمز عبور اشتباه است."
+}
+```
+
+---
+
+### ۴.۳. دریافت اطلاعات کاربر فعلی (`GET /api/auth/me`)
+
+برای اعتبارسنجی توکن و بازخوانی اطلاعات پروفایل کاربر در زمان ورود مجدد.
+
+- **URL:** `/api/auth/me`
+- **Method:** `GET`
+- **Headers:**
+  - `Authorization: Bearer <YOUR_JWT_TOKEN>`
+
+- **پاسخ موفق (HTTP 200 OK):**
+```json
+{
+  "success": true,
+  "user": {
+    "id": 1,
+    "name": "علی رضایی",
+    "email": "ali@example.com",
+    "created_at": "2026-09-17T10:30:00.000Z"
+  }
+}
+```
+
+- **خطای عدم وجود توکن (HTTP 401 Unauthorized):**
+```json
+{
+  "success": false,
+  "error": "توکن احراز هویت ارسال نشده است. لطفاً ابتدا وارد حساب کاربری خود شوید."
+}
+```
+
+- **خطای توکن منقضی یا جعلی (HTTP 403 Forbidden):**
+```json
+{
+  "success": false,
+  "error": "نشست کاربری شما نامعتبر یا منقضی شده است. لطفاً دوباره وارد شوید."
+}
+```
+
+---
+
+### ۴.۴. خروج از حساب کاربری (`POST /api/auth/logout`)
+
+- **URL:** `/api/auth/logout`
+- **Method:** `POST`
+- **Headers:**
+  - `Authorization: Bearer <YOUR_JWT_TOKEN>`
+
+- **پاسخ موفق (HTTP 200 OK):**
+```json
+{
+  "success": true,
+  "message": "خروج با موفقیت انجام شد."
+}
+```
+
+---
+
+### ۴.۵. بررسی سلامت سرور و دیتابیس (`GET /health` یا `GET /api/health`)
+
+تست وضعیت اتصال به دیتابیس Render و سرور.
+
+- **URL:** `/api/health` یا `/health`
+- **Method:** `GET`
+
+- **پاسخ موفق (HTTP 200 OK):**
+```json
+{
+  "status": "ok",
+  "app": "BIGI GPT Backend",
+  "version": "1.0.0",
+  "timestamp": "2026-09-17T10:35:12.000Z",
+  "database": {
+    "connected": true,
+    "type": "PostgreSQL (Render)"
+  },
+  "groqConfigured": true,
+  "dbConfigured": true
+}
+```
+
+---
+
+## ۵. مستندات چت هوش مصنوعی GROQ (`POST /api/chat`)
+
+این اندپوینت مسئول دریافت پیام کاربر از اپلیکیشن اندروید، احراز هویت با JWT، اعمال محدودیت نرخ درخواست (Rate Limiting) و اعتبارسنجی طول پیام، ارسال به GROQ API و بازگرداندن پاسخ هوش مصنوعی است.
+
+- **URL:** `/api/chat`
+- **Method:** `POST`
+- **Headers:**
+  - `Content-Type: application/json`
+  - `Authorization: Bearer <YOUR_JWT_TOKEN>`
+
+### ۵.۱. ساختار درخواست (Request Body)
+
+```json
+{
+  "message": "سلام، لطفاً یک ایده کسب‌وکار به من بده",
+  "conversation_id": 1,
+  "history": [
+    { "sender": "user", "content": "سلام" },
+    { "sender": "assistant", "content": "سلام! من BIGI GPT هستم. چطور می‌توانم کمکتان کنم؟" }
+  ]
+}
+```
+
+یا برای تحلیل چندرسانه‌ای با مدل Vision:
+```json
+{
+  "message": "این تصویر را تحلیل کن",
+  "image_base64": "<BASE64_IMAGE_STRING>",
+  "mime_type": "image/jpeg"
+}
+```
+
+### ۵.۲. ساختار پاسخ موفق (HTTP 200 OK)
+
+```json
+{
+  "success": true,
+  "message": {
+    "role": "assistant",
+    "content": "سلام! یک ایده عالی برای شروع کسب‌وکار ..."
+  },
+  "reply": "سلام! یک ایده عالی برای شروع کسب‌وکار ...",
+  "model": "llama-3.3-70b-versatile",
+  "usage": {
+    "prompt_tokens": 45,
+    "completion_tokens": 120,
+    "total_tokens": 165
+  },
+  "conversation_id": 1,
+  "created_at": "2026-09-17T10:40:00.000Z"
+}
+```
+
+### ۵.۳. مدیریت خطاها و کدهای وضعیت HTTP
+
+| کد وضعیت | پیام خطا | علت |
+| :--- | :--- | :--- |
+| `400 Bad Request` | `متن پیام نمی‌تواند خالی باشد.` یا `طول پیام ارسالی بیش از حد مجاز است.` | پیام کاربر خالی است یا از ۴۰۰۰ کاراکتر فراتر رفته است. |
+| `401 Unauthorized` | `توکن احراز هویت ارسال نشده است.` یا `نشست کاربری منقضی شده است.` | توکن منقضی یا نامعتبر است (اپلیکیشن اندروید فوراً به صفحه ورود هدایت می‌کند). |
+| `429 Too Many Requests` | `تعداد درخواست‌های شما بیش از حد مجاز است. لطفاً کمی صبر کنید.` | محدودیت ارسال درخواست (Rate Limiting) فعال شده است. |
+| `502 / 503 Bad Gateway` | `سرویس هوش مصنوعی در حال حاضر در دسترس نیست.` | قطعی موقت در ارتباط با سرورهای GROQ. |
+| `504 Gateway Timeout` | `زمان انتظار برای دریافت پاسخ هوش مصنوعی به پایان رسید (Timeout).` | عدم دریافت پاسخ در مدت ۳۵ ثانیه. |
+
+---
+
+## ۶. راهنمای گام‌به‌گام دیپلوی روی Render (Render Deployment Guide)
+
+برای استقرار بک‌اند روی سرویس ابری Render دو روش وجود دارد:
+
+### روش ۱: استفاده از Render Blueprint (`render.yaml`) - توصیه شده
+1. ریپازیتوری گیت پروژه را روی GitHub قرار دهید.
+2. وارد داشبورد Render شوید: [https://dashboard.render.com](https://dashboard.render.com).
+3. گزینه **Blueprints** و سپس **New Blueprint Instance** را انتخاب کنید.
+4. ریپازیتوری خود را متصل کنید.
+5. فایل `render.yaml` موجود در پروژه به‌طور خودکار:
+   - یک دیتابیس PostgreSQL رایگان با نام `bigi-gpt-db` می‌سازد.
+   - سرویس وب Node.js را می‌سازد.
+   - متغیر `DATABASE_URL` را از دیتابیس به وب‌سرویس متصل می‌کند.
+   - متغیر `JWT_SECRET` را به‌صورت خودکار و تصادفی تولید می‌کند.
+6. تنها کافی است در تنظیمات وب‌سرویس، مقدار `GROQ_API_KEY` را وارد کنید.
+
+### روش ۲: ساخت دستی (Manual Setup)
+1. **ساخت دیتابیس:**
+   - در Render روی **New +** و سپس **PostgreSQL** کلیک کنید.
+   - نام دیتابیس را `bigigpt_db` بگذارید و روی **Create Database** کلیک کنید.
+   - پس از ساخت، مقدار **Internal Database URL** (یا External) را کپی کنید.
+2. **ساخت وب‌سرویس:**
+   - روی **New +** و سپس **Web Service** کلیک کنید.
+   - ریپازیتوری را متصل کرده و تنظیمات زیر را وارد کنید:
+     - **Root Directory:** `backend`
+     - **Build Command:** `npm install`
+     - **Start Command:** `npm start`
+     - **Health Check Path:** `/api/health`
+   - در بخش **Environment Variables**:
+     - `DATABASE_URL`: مقدار آدرس دیتابیس کپی‌شده
+     - `JWT_SECRET`: یک رشته رمزی قوی
+     - `GROQ_API_KEY`: کلید دریافتی از Groq Console
+     - `NODE_ENV`: `production`
+
+---
+
+## ۶. تنظیم آدرس سرور در اپلیکیشن اندروید
+
+در اپلیکیشن اندروید BIGI GPT:
+1. در بالای صفحه ورود (Login) یا چت اصلی، آیکون تنظیمات ⚙️ وجود دارد.
+2. با کلیک روی آن، دیالوگ **Server Settings** باز می‌شود.
+3. کاربر می‌تواند آدرس سرور Render اختصاصی خود را وارد کرده و دکمه **بررسی اتصال (Test Connection)** را بزند تا سلامت سرور و دیتابیس بررسی شود.
+4. با زدن **ذخیره و اعمال**، Retrofit و OkHttp فوراً به آدرس سرور جدید متصل می‌شوند.
