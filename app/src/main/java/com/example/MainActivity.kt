@@ -19,6 +19,7 @@ import com.example.ui.theme.DeepSpaceNavy
 import com.example.ui.theme.MyApplicationTheme
 import com.example.ui.viewmodel.AuthViewModel
 import com.example.ui.viewmodel.ChatViewModel
+import com.example.ui.viewmodel.SubscriptionViewModel
 
 class MainActivity : ComponentActivity() {
 
@@ -53,6 +54,17 @@ class MainActivity : ComponentActivity() {
             }
         )
 
+        val subscriptionViewModel by viewModels<SubscriptionViewModel>(
+            factoryProducer = {
+                object : ViewModelProvider.Factory {
+                    @Suppress("UNCHECKED_CAST")
+                    override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                        return SubscriptionViewModel(application, chatRepository) as T
+                    }
+                }
+            }
+        )
+
         setContent {
             MyApplicationTheme(darkTheme = true) {
                 Surface(
@@ -61,7 +73,8 @@ class MainActivity : ComponentActivity() {
                 ) {
                     AppNavigation(
                         authViewModel = authViewModel,
-                        chatViewModel = chatViewModel
+                        chatViewModel = chatViewModel,
+                        subscriptionViewModel = subscriptionViewModel
                     )
                 }
             }

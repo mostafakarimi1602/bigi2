@@ -13,31 +13,33 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import com.example.ui.components.ServerSettingsDialog
 import com.example.ui.screens.LoginScreen
 import com.example.ui.screens.MainChatScreen
 import com.example.ui.screens.RegisterScreen
 import com.example.ui.screens.SplashScreen
+import com.example.ui.screens.SubscriptionScreen
 import com.example.ui.viewmodel.AuthViewModel
 import com.example.ui.viewmodel.ChatViewModel
+import com.example.ui.viewmodel.SubscriptionViewModel
 
 enum class AppScreen {
     SPLASH,
     LOGIN,
     REGISTER,
-    MAIN_CHAT
+    MAIN_CHAT,
+    SUBSCRIPTION
 }
 
 @Composable
 fun AppNavigation(
     authViewModel: AuthViewModel,
-    chatViewModel: ChatViewModel
+    chatViewModel: ChatViewModel,
+    subscriptionViewModel: SubscriptionViewModel
 ) {
     var currentScreen by remember { mutableStateOf(AppScreen.SPLASH) }
-    var showServerSettingsDialog by remember { mutableStateOf(false) }
-
     val authState by authViewModel.uiState.collectAsState()
     val chatState by chatViewModel.uiState.collectAsState()
+    val subState by subscriptionViewModel.uiState.collectAsState()
 
     // Handle token/session expiration gracefully
     androidx.compose.runtime.LaunchedEffect(chatState.isSessionExpired) {
@@ -79,9 +81,6 @@ fun AppNavigation(
                         onNavigateToRegister = {
                             authViewModel.clearError()
                             currentScreen = AppScreen.REGISTER
-                        },
-                        onOpenServerSettings = {
-                            showServerSettingsDialog = true
                         }
                     )
                 }
@@ -111,6 +110,10 @@ fun AppNavigation(
                 }
 
                 AppScreen.MAIN_CHAT -> {
+                    val currentStatus = chatState.subscriptionStatus
+                    val planName = currentStatus?.plan ?: subState.currentPlan
+                    val isSubscribed = (currentStatus != null && currentStatus.plan != "FREE") || subState.isPremium
+
                     MainChatScreen(
                         userName = authState.loggedInUserName,
                         messages = chatState.messages,
@@ -124,30 +127,41 @@ fun AppNavigation(
                         onRemoveImage = { chatViewModel.onRemoveImage() },
                         onSendMessage = { chatViewModel.sendMessage() },
                         onNewChat = { chatViewModel.startNewChat() },
-                        onOpenServerSettings = { showServerSettingsDialog = true },
+                        onOpenSubscription = {
+                            subscriptionViewModel.refreshAll()
+                            currentScreen = AppScreen.SUBSCRIPTION
+                        },
                         onLogout = {
                             authViewModel.logout()
                             chatViewModel.startNewChat()
                             currentScreen = AppScreen.LOGIN
+                        },
+                        onDismissError = { chatViewModel.clearError() },
+                        conversations = chatState.conversations,
+                        isLoadingConversations = chatState.isLoadingConversations,
+                        activeConversationId = chatState.activeConversationId,
+                        onSelectConversation = { chatViewModel.selectConversation(it) },
+                        onDeleteConversation = { chatViewModel.deleteConversation(it) },
+                        onRefreshConversations = { chatViewModel.loadConversations() },
+                        chatRemaining = currentStatus?.effectiveChatRemaining ?: subState.chatRemaining,
+                        imageRemaining = currentStatus?.effectiveImageRemaining ?: subState.imageRemaining,
+                        planName = planName,
+                        isSubscribed = isSubscribed,
+                        currentBaseUrl = authState.currentBaseUrl,
+                        onSaveBaseUrl = { authViewModel.updateBaseUrl(it) }
+                    )
+                }
+
+                AppScreen.SUBSCRIPTION -> {
+                    SubscriptionScreen(
+                        viewModel = subscriptionViewModel,
+                        onNavigateBack = {
+                            chatViewModel.refreshSubscriptionStatus()
+                            currentScreen = AppScreen.MAIN_CHAT
                         }
                     )
                 }
             }
-        }
-
-        // Global Server Settings Dialog (accessible from both Login and Chat)
-        if (showServerSettingsDialog) {
-            ServerSettingsDialog(
-                currentUrl = authState.currentBaseUrl,
-                isCheckingHealth = chatState.isCheckingHealth,
-                healthCheckMessage = chatState.healthCheckMessage,
-                onTestConnection = { chatViewModel.testServerHealth() },
-                onSaveUrl = { newUrl ->
-                    authViewModel.updateBaseUrl(newUrl)
-                    chatViewModel.updateBaseUrl(newUrl)
-                },
-                onDismiss = { showServerSettingsDialog = false }
-            )
         }
     }
 }

@@ -132,7 +132,11 @@ class AuthRepository(
         if (errorBody.isNullOrBlank()) return null
         return try {
             val json = JSONObject(errorBody)
-            json.optString("error", null) ?: json.optString("message", null)
+            val err = json.optString("error", "")
+            if (err.isNotBlank()) err else {
+                val msg = json.optString("message", "")
+                if (msg.isNotBlank()) msg else null
+            }
         } catch (_: Exception) {
             null
         }

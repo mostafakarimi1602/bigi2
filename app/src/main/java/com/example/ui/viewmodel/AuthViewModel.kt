@@ -99,7 +99,7 @@ class AuthViewModel(
         val confirmPassword = _uiState.value.confirmPasswordInput
 
         if (name.length < 2) {
-            _uiState.update { it.copy(errorMessage = "نام باید حداقل ۲ حرف باشد.") }
+            _uiState.update { it.copy(errorMessage = "نام باید حداقل 2 حرف باشد.") }
             return
         }
         if (!email.contains("@") || !email.contains(".")) {
@@ -107,7 +107,7 @@ class AuthViewModel(
             return
         }
         if (password.length < 6) {
-            _uiState.update { it.copy(errorMessage = "رمز عبور باید حداقل ۶ رقم باشد.") }
+            _uiState.update { it.copy(errorMessage = "رمز عبور باید حداقل 6 رقم باشد.") }
             return
         }
         if (password != confirmPassword) {

@@ -4,11 +4,14 @@ const cors = require('cors');
 const helmet = require('helmet');
 const morgan = require('morgan');
 const { initDatabase } = require('./config/db');
+const { startCleanupCron } = require('./services/cleanupService');
 
 const authRoutes = require('./routes/auth');
 const chatRoutes = require('./routes/chat');
 const imagesRoutes = require('./routes/images');
 const conversationsRoutes = require('./routes/conversations');
+const subscriptionRoutes = require('./routes/subscription');
+const cloudflareRoutes = require('./routes/cloudflare');
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -45,6 +48,9 @@ app.use('/api/auth', authRoutes);
 app.use('/api/chat', chatRoutes);
 app.use('/api/images', imagesRoutes);
 app.use('/api/conversations', conversationsRoutes);
+app.use('/api/chats', conversationsRoutes);
+app.use('/api/subscription', subscriptionRoutes);
+app.use('/api/cloudflare', cloudflareRoutes);
 
 // 404 Fallback
 app.use((req, res) => {
@@ -69,6 +75,7 @@ app.use((err, req, res, next) => {
 // Start Server
 async function start() {
   await initDatabase();
+  startCleanupCron();
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`🚀 BIGI GPT Backend is running on port ${PORT}`);
     console.log(`📡 Healthcheck: http://localhost:${PORT}/api/health`);

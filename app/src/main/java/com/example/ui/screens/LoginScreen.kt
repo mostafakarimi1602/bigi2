@@ -24,10 +24,11 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Email
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -76,10 +77,10 @@ fun LoginScreen(
     onEmailChange: (String) -> Unit,
     onPasswordChange: (String) -> Unit,
     onLoginClick: () -> Unit,
-    onNavigateToRegister: () -> Unit,
-    onOpenServerSettings: () -> Unit
+    onNavigateToRegister: () -> Unit
 ) {
     var passwordVisible by remember { mutableStateOf(false) }
+    var showPreRegisterWarningDialog by remember { mutableStateOf(false) }
     val focusManager = LocalFocusManager.current
 
     Box(
@@ -97,21 +98,6 @@ fun LoginScreen(
             .statusBarsPadding()
             .testTag("login_screen")
     ) {
-        // Top Server Settings Action
-        IconButton(
-            onClick = onOpenServerSettings,
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(16.dp)
-                .testTag("server_settings_button")
-        ) {
-            Icon(
-                imageVector = Icons.Default.Settings,
-                contentDescription = "Server Settings",
-                tint = CyberCyan.copy(alpha = 0.8f)
-            )
-        }
-
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -298,13 +284,90 @@ fun LoginScreen(
                     fontWeight = FontWeight.Bold,
                     fontSize = 14.sp,
                     modifier = Modifier
-                        .clickable { onNavigateToRegister() }
+                        .clickable { showPreRegisterWarningDialog = true }
                         .padding(4.dp)
                         .testTag("navigate_to_register_link")
                 )
             }
 
             Spacer(modifier = Modifier.height(32.dp))
+        }
+
+        if (showPreRegisterWarningDialog) {
+            AlertDialog(
+                onDismissRequest = { showPreRegisterWarningDialog = false },
+                containerColor = Color(0xFF131D31),
+                shape = RoundedCornerShape(20.dp),
+                icon = {
+                    Box(
+                        modifier = Modifier
+                            .size(56.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFFF59E0B).copy(alpha = 0.15f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Info,
+                            contentDescription = "Notice",
+                            tint = Color(0xFFF59E0B),
+                            modifier = Modifier.size(28.dp)
+                        )
+                    }
+                },
+                title = {
+                    Text(
+                        text = "اطلاعیه مهم",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 18.sp,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                },
+                text = {
+                    Text(
+                        text = "به دلیل تحریم های آمریکا ، برای استفاده از برنامه از فيلترشکن یا دی ان اس استفاده کنید.",
+                        color = Color(0xFFE2E8F0),
+                        fontSize = 14.sp,
+                        lineHeight = 22.sp,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            showPreRegisterWarningDialog = false
+                            onNavigateToRegister()
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("confirm_pre_register_button"),
+                        colors = ButtonDefaults.buttonColors(containerColor = CyberCyan),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text(
+                            text = "تأیید",
+                            color = Color(0xFF041E28),
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp
+                        )
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = { showPreRegisterWarningDialog = false },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "انصراف",
+                            color = Color.Gray,
+                            fontSize = 13.sp
+                        )
+                    }
+                }
+            )
         }
     }
 }

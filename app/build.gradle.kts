@@ -1,4 +1,6 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
+import java.util.Properties
+import java.io.FileInputStream
 
 plugins {
   alias(libs.plugins.android.application)
@@ -24,18 +26,46 @@ android {
   }
 
   signingConfigs {
-    create("release") {
-      val keystorePath = System.getenv("KEYSTORE_PATH") ?: "${rootDir}/my-upload-key.jks"
-      storeFile = file(keystorePath)
-      storePassword = System.getenv("STORE_PASSWORD")
-      keyAlias = "upload"
-      keyPassword = System.getenv("KEY_PASSWORD")
+    // Load signing credentials from keystore.properties or environment variables
+    val keystorePropertiesFile = rootProject.file("keystore.properties")
+    val keystoreProperties = Properties()
+    if (keystorePropertiesFile.exists()) {
+      FileInputStream(keystorePropertiesFile).use { stream ->
+        keystoreProperties.load(stream)
+      }
     }
+
+    val releaseStoreFile = keystoreProperties.getProperty("storeFile")
+      ?: System.getenv("KEYSTORE_PATH")
+
+    val resolvedFile = if (releaseStoreFile != null) {
+      if (file(releaseStoreFile).isAbsolute) file(releaseStoreFile) else rootProject.file(releaseStoreFile)
+    } else null
+
+    val isReleaseKeyConfigured = resolvedFile != null && resolvedFile.exists()
+
+    if (isReleaseKeyConfigured) {
+      create("release") {
+        storeFile = resolvedFile
+        storePassword = keystoreProperties.getProperty("storePassword")
+          ?: System.getenv("STORE_PASSWORD")
+        keyAlias = keystoreProperties.getProperty("keyAlias")
+          ?: System.getenv("KEY_ALIAS")
+          ?: "upload"
+        keyPassword = keystoreProperties.getProperty("keyPassword")
+          ?: System.getenv("KEY_PASSWORD")
+        enableV1Signing = true
+        enableV2Signing = true
+      }
+    }
+
     create("debugConfig") {
       storeFile = file("${rootDir}/debug.keystore")
       storePassword = "android"
       keyAlias = "androiddebugkey"
       keyPassword = "android"
+      enableV1Signing = true
+      enableV2Signing = true
     }
   }
 
@@ -44,17 +74,19 @@ android {
       isCrunchPngs = false
       isMinifyEnabled = false
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-      signingConfig = signingConfigs.getByName("release")
+      val releaseSigning = signingConfigs.findByName("release")
+      signingConfig = releaseSigning ?: signingConfigs.getByName("debugConfig")
     }
     debug { signingConfig = signingConfigs.getByName("debugConfig") }
   }
   compileOptions {
-    sourceCompatibility = JavaVersion.VERSION_11
-    targetCompatibility = JavaVersion.VERSION_11
+    sourceCompatibility = JavaVersion.VERSION_21
+    targetCompatibility = JavaVersion.VERSION_21
   }
   buildFeatures {
     compose = true
     buildConfig = true
+    aidl = true
   }
   testOptions { unitTests { isIncludeAndroidResources = true } }
   dependenciesInfo {

@@ -16,7 +16,7 @@ router.post('/register', async (req, res) => {
     if (!name || name.trim().length < 2) {
       return res.status(400).json({
         success: false,
-        error: 'نام کاربر باید حداقل ۲ حرف باشد.'
+        error: 'نام کاربر باید حداقل 2 حرف باشد.'
       });
     }
 
@@ -30,7 +30,7 @@ router.post('/register', async (req, res) => {
     if (!password || password.length < 6) {
       return res.status(400).json({
         success: false,
-        error: 'رمز عبور باید حداقل ۶ کاراکتر باشد.'
+        error: 'رمز عبور باید حداقل 6 کاراکتر باشد.'
       });
     }
 

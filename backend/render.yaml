@@ -31,7 +31,17 @@ services:
         generateValue: true
       - key: GROQ_API_KEY
         sync: false # Set securely in Render dashboard
-      - key: GROQ_CHAT_MODEL
-        value: llama-3.3-70b-versatile
+      - key: GROQ_MODEL
+        value: openai/gpt-oss-120b
       - key: GROQ_VISION_MODEL
-        value: llama-3.2-11b-vision-preview
+        value: qwen/qwen3.8-27b
+      - key: FREE_DAILY_CHAT_LIMIT
+        value: 100
+      - key: FREE_DAILY_IMAGE_LIMIT
+        value: 6
+      - key: MYKET_PACKAGE_NAME
+        value: com.bigigpt.chr
+      - key: MYKET_ACCESS_TOKEN
+        sync: false # Set securely in Render dashboard
+      - key: FRIDAY_DISCOUNT_ENABLED
+        value: false

@@ -2,15 +2,55 @@ const https = require('https');
 const http = require('http');
 
 const GROQ_API_URL = 'https://api.groq.com/openai/v1/chat/completions';
-const DEFAULT_CHAT_MODEL = process.env.GROQ_MODEL || process.env.GROQ_CHAT_MODEL || 'llama-3.3-70b-versatile';
-const DEFAULT_VISION_MODEL = process.env.GROQ_VISION_MODEL || 'llama-3.2-11b-vision-preview';
 const DEFAULT_SYSTEM_PROMPT = process.env.AI_SYSTEM_PROMPT || 'You are BIGI GPT, a polite, smart, state-of-the-art AI assistant. You answer clearly, accurately, with a friendly tone, and fluently in the language of the user (e.g., Persian / Farsi, English, etc.).';
 const GROQ_TIMEOUT_MS = parseInt(process.env.GROQ_TIMEOUT_MS, 10) || 35000;
+const GROQ_VISION_TIMEOUT_MS = parseInt(process.env.GROQ_VISION_TIMEOUT_MS, 10) || 45000;
+
+// Log configured models at startup without revealing any secrets
+if (process.env.GROQ_MODEL) {
+  console.log(`🤖 Groq chat model configured: ${process.env.GROQ_MODEL}`);
+} else {
+  console.warn('⚠️ GROQ_MODEL environment variable is not configured');
+}
+
+if (process.env.GROQ_VISION_MODEL) {
+  console.log(`🤖 Groq vision model configured: ${process.env.GROQ_VISION_MODEL}`);
+} else {
+  console.warn('⚠️ GROQ_VISION_MODEL environment variable is not configured');
+}
+
+/**
+ * Returns the configured Groq chat model from process.env.GROQ_MODEL.
+ * Throws a clear configuration error if GROQ_MODEL is missing.
+ */
+function getChatModel() {
+  const model = process.env.GROQ_MODEL ? process.env.GROQ_MODEL.trim() : '';
+  if (!model) {
+    const error = new Error('GROQ_MODEL environment variable is not configured. Please set GROQ_MODEL in your Render Environment Variables (e.g. GROQ_MODEL=openai/gpt-oss-120b).');
+    error.statusCode = 500;
+    throw error;
+  }
+  return model;
+}
+
+/**
+ * Returns the configured Groq vision model from process.env.GROQ_VISION_MODEL.
+ * Throws a clear configuration error if GROQ_VISION_MODEL is missing.
+ */
+function getVisionModel() {
+  const model = process.env.GROQ_VISION_MODEL ? process.env.GROQ_VISION_MODEL.trim() : '';
+  if (!model) {
+    const error = new Error('GROQ_VISION_MODEL environment variable is not configured. Please set GROQ_VISION_MODEL in your Render Environment Variables (e.g. GROQ_VISION_MODEL=qwen/qwen3.8-27b).');
+    error.statusCode = 500;
+    throw error;
+  }
+  return model;
+}
 
 /**
  * Sends a chat completion request to GROQ API
  * @param {Array} messages - [{ role: 'system'|'user'|'assistant', content: string|Array }]
- * @param {Object} options - { model, temperature, max_tokens }
+ * @param {Object} options - { model, temperature, max_tokens, reasoning_format }
  */
 async function callGroqChat(messages, options = {}) {
   const apiKey = process.env.GROQ_API_KEY;
@@ -23,16 +63,28 @@ async function callGroqChat(messages, options = {}) {
     };
   }
 
-  const model = options.model || DEFAULT_CHAT_MODEL;
+  // Model is strictly read from process.env.GROQ_MODEL (or explicit option, e.g. for vision)
+  const model = options.model || getChatModel();
   const temperature = options.temperature !== undefined ? options.temperature : 0.7;
   const max_tokens = options.max_tokens || 2048;
 
-  const requestBody = JSON.stringify({
+  const payload = {
     model,
     messages,
     temperature,
     max_tokens
-  });
+  };
+
+  // If reasoning_format is specified (or for models like Qwen/DeepSeek), disable internal reasoning output
+  if (options.reasoning_format) {
+    payload.reasoning_format = options.reasoning_format;
+  } else if (model.toLowerCase().includes('qwen') || model.toLowerCase().includes('deepseek')) {
+    payload.reasoning_format = 'hidden';
+  }
+
+  const requestBody = JSON.stringify(payload);
+
+  const requestTimeout = options.timeout || GROQ_TIMEOUT_MS;
 
   return new Promise((resolve, reject) => {
     const url = new URL(GROQ_API_URL);
@@ -46,7 +98,7 @@ async function callGroqChat(messages, options = {}) {
         'Authorization': `Bearer ${apiKey.trim()}`,
         'Content-Length': Buffer.byteLength(requestBody)
       },
-      timeout: GROQ_TIMEOUT_MS
+      timeout: requestTimeout
     };
 
     const req = https.request(reqOptions, (res) => {
@@ -59,7 +111,20 @@ async function callGroqChat(messages, options = {}) {
         try {
           const parsed = JSON.parse(data);
           if (res.statusCode >= 200 && res.statusCode < 300) {
-            const reply = parsed.choices?.[0]?.message?.content || 'پاسخی از مدل هوش مصنوعی دریافت نشد.';
+            const rawReply = parsed.choices?.[0]?.message?.content || '';
+            // Clean any <think>...</think> tags if present in the response
+            let reply = typeof rawReply === 'string'
+              ? rawReply.replace(/<think>[\s\S]*?<\/think>/gi, '').trim()
+              : '';
+
+            if (!reply && parsed.choices?.[0]?.message?.reasoning) {
+              reply = parsed.choices[0].message.reasoning.trim();
+            }
+
+            if (!reply) {
+              reply = 'پاسخی از مدل هوش مصنوعی دریافت نشد.';
+            }
+
             resolve({
               text: reply,
               model: parsed.model || model,
@@ -103,7 +168,7 @@ async function callGroqChat(messages, options = {}) {
 
     req.on('timeout', () => {
       req.destroy();
-      console.error(`[Groq Timeout]: Request timed out after ${GROQ_TIMEOUT_MS}ms`);
+      console.error(`[Groq Timeout]: Request timed out after ${requestTimeout}ms`);
       const error = new Error('زمان انتظار برای دریافت پاسخ هوش مصنوعی به پایان رسید (Timeout).');
       error.statusCode = 504;
       reject(error);
@@ -115,19 +180,15 @@ async function callGroqChat(messages, options = {}) {
 }
 
 /**
- * Image Analysis using Groq Vision Model
+ * Image Analysis using Groq Vision Model strictly from process.env.GROQ_VISION_MODEL
  */
 async function analyzeImageWithGroq({ imageBase64, mimeType, prompt }) {
   const userPrompt = prompt || 'لطفاً این تصویر را با دقت و به زبان فارسی تحلیل و توصیف کن.';
-  const mediaType = mimeType || 'image/jpeg';
-  const cleanBase64 = imageBase64.replace(/^data:image\/[a-z]+;base64,/, '');
+  const mediaType = (mimeType || 'image/jpeg').toLowerCase();
+  const cleanBase64 = imageBase64.replace(/^data:image\/[a-z]+;base64,/, '').trim();
   const dataUrl = `data:${mediaType};base64,${cleanBase64}`;
 
   const messages = [
-    {
-      role: 'system',
-      content: DEFAULT_SYSTEM_PROMPT
-    },
     {
       role: 'user',
       content: [
@@ -142,13 +203,21 @@ async function analyzeImageWithGroq({ imageBase64, mimeType, prompt }) {
     }
   ];
 
-  return callGroqChat(messages, { model: DEFAULT_VISION_MODEL });
+  // Strictly use getVisionModel() without any silent hardcoded model fallback
+  const visionModel = getVisionModel();
+  return callGroqChat(messages, {
+    model: visionModel,
+    timeout: GROQ_VISION_TIMEOUT_MS,
+    reasoning_format: 'hidden'
+  });
 }
 
 module.exports = {
   callGroqChat,
   analyzeImageWithGroq,
-  DEFAULT_CHAT_MODEL,
-  DEFAULT_VISION_MODEL,
-  DEFAULT_SYSTEM_PROMPT
+  getChatModel,
+  getVisionModel,
+  DEFAULT_SYSTEM_PROMPT,
+  GROQ_TIMEOUT_MS,
+  GROQ_VISION_TIMEOUT_MS
 };

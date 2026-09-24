@@ -2,6 +2,13 @@ const express = require('express');
 const { db } = require('../config/db');
 const { authenticateToken } = require('../middleware/auth');
 const {
+  checkChatLimit,
+  checkImageLimit,
+  recordChatUsage,
+  recordImageUsage,
+  cancelUsageReservation
+} = require('../middleware/usageLimitMiddleware');
+const {
   callGroqChat,
   analyzeImageWithGroq,
   DEFAULT_SYSTEM_PROMPT
@@ -13,16 +20,20 @@ const router = express.Router();
 const MAX_CHAT_MESSAGE_LENGTH = parseInt(process.env.MAX_CHAT_MESSAGE_LENGTH, 10) || 4000;
 const CHAT_RATE_LIMIT = parseInt(process.env.CHAT_RATE_LIMIT, 10) || 30; // Max requests
 const CHAT_RATE_WINDOW = parseInt(process.env.CHAT_RATE_WINDOW, 10) || 60000; // Window in ms (1 min)
+const VISION_RATE_LIMIT = parseInt(process.env.VISION_RATE_LIMIT, 10) || 15; // Max vision requests per window
+const MAX_IMAGE_BASE64_BYTES = parseInt(process.env.MAX_IMAGE_BASE64_BYTES, 10) || 12 * 1024 * 1024; // 12 MB payload limit
 
-// In-memory rate limiting map: userId -> [timestamp, ...]
+const ALLOWED_MIME_TYPES = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp'];
+
+// In-memory rate limiting map: identifier -> [timestamp, ...]
 const requestTimestamps = new Map();
 
-function checkRateLimit(identifier) {
+function checkRateLimit(identifier, limit = CHAT_RATE_LIMIT) {
   const now = Date.now();
   const timestamps = requestTimestamps.get(identifier) || [];
   const validTimestamps = timestamps.filter(ts => now - ts < CHAT_RATE_WINDOW);
 
-  if (validTimestamps.length >= CHAT_RATE_LIMIT) {
+  if (validTimestamps.length >= limit) {
     requestTimestamps.set(identifier, validTimestamps);
     return false;
   }
@@ -30,6 +41,41 @@ function checkRateLimit(identifier) {
   validTimestamps.push(now);
   requestTimestamps.set(identifier, validTimestamps);
   return true;
+}
+
+/**
+ * Validates image payload before processing
+ */
+function validateImagePayload(imageBase64, mimeType) {
+  if (!imageBase64 || typeof imageBase64 !== 'string') {
+    const err = new Error('تصویر جهت تحلیل ارسال نشده است.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const cleanBase64 = imageBase64.replace(/^data:image\/[a-z]+;base64,/, '').trim();
+  if (cleanBase64.length === 0) {
+    const err = new Error('داده‌های تصویر ارسالی خالی می‌باشد.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  // Check approximate size: length * 3/4
+  const approximateBytes = Math.ceil((cleanBase64.length * 3) / 4);
+  if (approximateBytes > MAX_IMAGE_BASE64_BYTES) {
+    const err = new Error(`حجم تصویر ارسالی بیش از حد مجاز است. حداکثر ${Math.round(MAX_IMAGE_BASE64_BYTES / (1024 * 1024))} مگابایت مجاز می‌باشد.`);
+    err.statusCode = 413;
+    throw err;
+  }
+
+  const normalizedMime = (mimeType || 'image/jpeg').toLowerCase();
+  if (!ALLOWED_MIME_TYPES.includes(normalizedMime)) {
+    const err = new Error('فرمت تصویر پشتیبانی نمی‌شود. فقط فرمت‌های JPEG، PNG و WEBP مجاز هستند.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  return { cleanBase64, mimeType: normalizedMime };
 }
 
 // Cleanup stale rate limit data every 10 minutes
@@ -46,11 +92,151 @@ setInterval(() => {
 }, 600000);
 
 /**
- * POST /api/chat
- * Primary chat endpoint for BIGI GPT
+ * POST /api/chat/analyze-image
+ * Dedicated endpoint for analyzing images using Groq Vision
  * Authenticated via JWT Bearer Token
  */
-router.post('/', authenticateToken, async (req, res) => {
+router.post('/analyze-image', authenticateToken, checkImageLimit, async (req, res) => {
+  try {
+    const userId = req.user.id;
+    const rateLimitKey = `vision_${userId}`;
+
+    if (!checkRateLimit(rateLimitKey, VISION_RATE_LIMIT)) {
+      return res.status(429).json({
+        success: false,
+        error: 'تعداد درخواست‌های تحلیل تصویر بیش از حد مجاز است. لطفاً چند لحظه بعد تلاش کنید.'
+      });
+    }
+
+    const { image_base64, mime_type, prompt, conversation_id, chat_id } = req.body;
+    const { cleanBase64, mimeType } = validateImagePayload(image_base64, mime_type);
+
+    const userPrompt = typeof prompt === 'string' && prompt.trim().length > 0
+      ? prompt.trim()
+      : 'لطفاً این تصویر را با دقت و به زبان فارسی تحلیل و توصیف کن.';
+
+    if (userPrompt.length > MAX_CHAT_MESSAGE_LENGTH) {
+      return res.status(400).json({
+        success: false,
+        error: `طول پرامپت ارسالی بیش از حد مجاز است. حداکثر ${MAX_CHAT_MESSAGE_LENGTH} کاراکتر مجاز می‌باشد.`
+      });
+    }
+
+    // Resolve or auto-create conversation
+    const rawConvId = conversation_id || chat_id;
+    let effectiveConvId = rawConvId ? Number(rawConvId) : null;
+    try {
+      if (effectiveConvId) {
+        await db.touchConversation(effectiveConvId);
+      } else {
+        const title = userPrompt.slice(0, 36) || 'تحلیل تصویر';
+        const newConv = await db.createConversation(userId, title);
+        if (newConv) effectiveConvId = newConv.id;
+      }
+    } catch (cErr) {
+      console.warn('Could not ensure conversation for vision:', cErr.message);
+    }
+
+    // Save user message to database
+    let savedUserMsg = null;
+    try {
+      savedUserMsg = await db.saveMessage({
+        conversation_id: effectiveConvId,
+        chat_id: effectiveConvId,
+        user_id: userId,
+        sender: 'user',
+        role: 'user',
+        content: userPrompt,
+        image_url: 'embedded:base64'
+      });
+    } catch (dbErr) {
+      console.warn('Could not save vision user message to DB:', dbErr.message);
+    }
+
+    // Save image to images table with 24-hour auto-purge
+    try {
+      await db.saveImageRecord({
+        user_id: userId,
+        chat_id: effectiveConvId,
+        image_data: cleanBase64,
+        mime_type
+      });
+    } catch (imgDbErr) {
+      console.warn('Could not save image record to images table:', imgDbErr.message);
+    }
+
+    let aiResult;
+    try {
+      aiResult = await analyzeImageWithGroq({
+        imageBase64: cleanBase64,
+        mimeType,
+        prompt: userPrompt
+      });
+    } catch (aiErr) {
+      cancelUsageReservation(userId, 'image');
+      throw aiErr;
+    }
+
+    // Save AI response to DB
+    try {
+      await db.saveMessage({
+        conversation_id: effectiveConvId,
+        chat_id: effectiveConvId,
+        user_id: userId,
+        sender: 'assistant',
+        role: 'assistant',
+        content: aiResult.text,
+        image_url: null
+      });
+      if (effectiveConvId) {
+        await db.touchConversation(effectiveConvId);
+      }
+    } catch (dbErr) {
+      console.warn('Could not save vision AI response to DB:', dbErr.message);
+    }
+
+    // Record usage in DB only after successful AI call
+    const usageStats = await recordImageUsage(userId, req.isUnlimited);
+
+    return res.json({
+      success: true,
+      action: 'analyze',
+      message: {
+        role: 'assistant',
+        sender: 'assistant',
+        content: aiResult.text
+      },
+      reply: aiResult.text,
+      analysis: aiResult.text,
+      model: aiResult.model,
+      chatRemaining: usageStats ? usageStats.chatRemaining : 100,
+      chat_remaining: usageStats ? usageStats.chatRemaining : 100,
+      imageRemaining: usageStats ? usageStats.imageRemaining : 5,
+      image_remaining: usageStats ? usageStats.imageRemaining : 5,
+      usage: usageStats || null,
+      conversation_id: effectiveConvId,
+      chat_id: effectiveConvId,
+      created_at: new Date().toISOString()
+    });
+  } catch (error) {
+    if (req.usageChecked) {
+      cancelUsageReservation(req.user && req.user.id, 'image');
+    }
+    console.error('Vision endpoint error:', error.message);
+    const statusCode = error.statusCode || 500;
+    return res.status(statusCode).json({
+      success: false,
+      error: error.message || 'خطا در تحلیل تصویر توسط هوش مصنوعی.'
+    });
+  }
+});
+
+/**
+ * POST /api/chat
+ * Primary chat endpoint for BIGI GPT (supports both text and image+text)
+ * Authenticated via JWT Bearer Token
+ */
+router.post('/', authenticateToken, checkChatLimit, async (req, res) => {
   try {
     const userId = req.user.id;
     const rateLimitKey = `user_${userId}`;
@@ -67,6 +253,7 @@ router.post('/', authenticateToken, async (req, res) => {
       message,
       messages: customMessages,
       conversation_id,
+      chat_id,
       image_base64,
       mime_type,
       history
@@ -96,13 +283,37 @@ router.post('/', authenticateToken, async (req, res) => {
       });
     }
 
-    // 4. Save user message to database (graceful fallback if db unavailable)
+    // 4. Resolve or auto-create conversation
+    const rawConvId = conversation_id || chat_id;
+    let effectiveConvId = rawConvId ? Number(rawConvId) : null;
+    try {
+      if (effectiveConvId) {
+        const existing = await db.getConversationById(effectiveConvId, userId);
+        if (existing) {
+          await db.touchConversation(effectiveConvId);
+        } else {
+          const title = (userPrompt || (image_base64 ? 'تحلیل تصویر' : 'گفتگوی جدید')).slice(0, 36);
+          const newConv = await db.createConversation(userId, title);
+          if (newConv) effectiveConvId = newConv.id;
+        }
+      } else {
+        const title = (userPrompt || (image_base64 ? 'تحلیل تصویر' : 'گفتگوی جدید')).slice(0, 36);
+        const newConv = await db.createConversation(userId, title);
+        if (newConv) effectiveConvId = newConv.id;
+      }
+    } catch (cErr) {
+      console.warn('Could not ensure conversation for chat:', cErr.message);
+    }
+
+    // Save user message to database (graceful fallback if db unavailable)
     let savedUserMsg = null;
     try {
       savedUserMsg = await db.saveMessage({
-        conversation_id,
+        conversation_id: effectiveConvId,
+        chat_id: effectiveConvId,
         user_id: userId,
         sender: 'user',
+        role: 'user',
         content: userPrompt || 'تحلیل تصویر',
         image_url: image_base64 ? 'embedded:base64' : null
       });
@@ -111,85 +322,173 @@ router.post('/', authenticateToken, async (req, res) => {
     }
 
     let aiResult;
+    try {
+      if (image_base64) {
+        const { cleanBase64, mimeType: validatedMime } = validateImagePayload(image_base64, mime_type);
 
-    if (image_base64) {
-      // Vision Model Call
-      aiResult = await analyzeImageWithGroq({
-        imageBase64: image_base64,
-        mimeType: mime_type || 'image/jpeg',
-        prompt: userPrompt || 'لطفاً این تصویر را با دقت و به زبان فارسی تحلیل کن.'
-      });
-    } else {
-      // Standard Chat Model Call with System Prompt & Conversation Context
-      const promptMessages = [
-        {
-          role: 'system',
-          content: DEFAULT_SYSTEM_PROMPT
+        // Save image to images table with 24-hour auto-purge
+        try {
+          await db.saveImageRecord({
+            user_id: userId,
+            chat_id: effectiveConvId,
+            image_data: cleanBase64,
+            mime_type: validatedMime
+          });
+        } catch (imgErr) {
+          console.warn('Could not save image to images table:', imgErr.message);
         }
-      ];
 
-      // Append custom structured messages if provided
-      if (Array.isArray(customMessages) && customMessages.length > 0) {
-        customMessages.forEach(m => {
-          if (m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string') {
-            promptMessages.push({ role: m.role, content: m.content });
-          }
+        // Vision Model Call strictly using GROQ_VISION_MODEL
+        aiResult = await analyzeImageWithGroq({
+          imageBase64: cleanBase64,
+          mimeType: validatedMime,
+          prompt: userPrompt || 'لطفاً این تصویر را با دقت و به زبان فارسی تحلیل و توصیف کن.'
         });
       } else {
-        // Or append recent conversation history
-        if (Array.isArray(history)) {
-          history.slice(-8).forEach((item) => {
-            if (item && item.sender && typeof item.content === 'string') {
-              promptMessages.push({
-                role: item.sender === 'user' ? 'user' : 'assistant',
-                content: item.content
-              });
+        // Standard Chat Model Call with System Prompt & Conversation Context
+        const promptMessages = [
+          {
+            role: 'system',
+            content: DEFAULT_SYSTEM_PROMPT
+          }
+        ];
+
+        // Append custom structured messages if provided
+        if (Array.isArray(customMessages) && customMessages.length > 0) {
+          customMessages.forEach(m => {
+            if (m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string') {
+              promptMessages.push({ role: m.role, content: m.content });
             }
+          });
+        } else {
+          // Or append recent conversation history
+          if (Array.isArray(history)) {
+            history.slice(-8).forEach((item) => {
+              if (item && item.sender && typeof item.content === 'string') {
+                promptMessages.push({
+                  role: item.sender === 'user' ? 'user' : 'assistant',
+                  content: item.content
+                });
+              }
+            });
+          }
+
+          promptMessages.push({
+            role: 'user',
+            content: userPrompt
           });
         }
 
-        promptMessages.push({
-          role: 'user',
-          content: userPrompt
-        });
+        aiResult = await callGroqChat(promptMessages);
       }
-
-      aiResult = await callGroqChat(promptMessages);
+    } catch (aiErr) {
+      cancelUsageReservation(userId, image_base64 ? 'image' : 'chat');
+      throw aiErr;
     }
 
     // 5. Save AI response to DB (graceful fallback)
-    let savedAiMsg = null;
     try {
-      savedAiMsg = await db.saveMessage({
-        conversation_id,
+      await db.saveMessage({
+        conversation_id: effectiveConvId,
+        chat_id: effectiveConvId,
         user_id: userId,
         sender: 'assistant',
+        role: 'assistant',
         content: aiResult.text,
         image_url: null
       });
+      if (effectiveConvId) {
+        await db.touchConversation(effectiveConvId);
+      }
     } catch (dbErr) {
       console.warn('Could not save AI response to DB:', dbErr.message);
     }
+
+    // Record daily usage for user only after success
+    const usageStats = image_base64
+      ? await recordImageUsage(userId, req.isUnlimited)
+      : await recordChatUsage(userId, req.isUnlimited);
 
     // 6. Clean and extensible JSON response
     return res.json({
       success: true,
       message: {
         role: 'assistant',
+        sender: 'assistant',
         content: aiResult.text
       },
       reply: aiResult.text,
       model: aiResult.model,
-      usage: aiResult.usage || null,
-      conversation_id: conversation_id || (savedUserMsg ? savedUserMsg.conversation_id : null),
+      chatRemaining: usageStats ? usageStats.chatRemaining : 99,
+      chat_remaining: usageStats ? usageStats.chatRemaining : 99,
+      imageRemaining: usageStats ? usageStats.imageRemaining : 6,
+      image_remaining: usageStats ? usageStats.imageRemaining : 6,
+      usage: usageStats || aiResult.usage || null,
+      conversation_id: effectiveConvId,
+      chat_id: effectiveConvId,
       created_at: new Date().toISOString()
     });
   } catch (error) {
+    if (req.usageChecked) {
+      cancelUsageReservation(req.user && req.user.id, req.usageType || 'chat');
+    }
     console.error('Chat endpoint error:', error.message);
     const statusCode = error.statusCode || 500;
     return res.status(statusCode).json({
       success: false,
       error: error.message || 'خطا در برقراری ارتباط با مدل هوش مصنوعی.'
+    });
+  }
+});
+
+/**
+ * DELETE /api/chat/:id
+ * Support deletion via /api/chat/:id as well as /api/conversations/:id
+ */
+router.delete('/:id', authenticateToken, async (req, res) => {
+  try {
+    const userId = req.user.id;
+    const convId = Number(req.params.id);
+
+    console.log(`BIGI_DELETE_DEBUG DELETE_CLICKED_ID=${convId}`);
+    console.log(`BIGI_DELETE_DEBUG DELETE_CHAT_ID=${convId}`);
+    console.log(`BIGI_DELETE_DEBUG DELETE_CONVERSATION_ID=${convId}`);
+    console.log(`BIGI_DELETE_DEBUG DELETE_REQUEST_ID=${convId}`);
+
+    if (!convId || isNaN(convId)) {
+      console.log(`BIGI_DELETE_DEBUG DELETE_HTTP_STATUS=400`);
+      console.log(`BIGI_DELETE_DEBUG DELETE_SERVER_RESULT=false`);
+      return res.status(400).json({
+        success: false,
+        deleted: false,
+        error: 'شناسه گفتگوی نامعتبر است.'
+      });
+    }
+
+    const deleted = await db.deleteConversation(convId, userId);
+    console.log(`BIGI_DELETE_DEBUG DELETE_DATABASE_RESULT=${deleted}`);
+    console.log(`BIGI_DELETE_DEBUG DELETE_HTTP_STATUS=${deleted ? 200 : 404}`);
+    console.log(`BIGI_DELETE_DEBUG DELETE_SERVER_RESULT=${Boolean(deleted)}`);
+
+    if (!deleted) {
+      return res.status(404).json({
+        success: false,
+        deleted: false,
+        error: 'گفتگو یافت نشد یا متعلق به کاربر دیگری است.'
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      deleted: true,
+      message: 'گفتگو با موفقیت حذف گردید.'
+    });
+  } catch (error) {
+    console.error('Error deleting conversation in /api/chat:', error);
+    return res.status(500).json({
+      success: false,
+      deleted: false,
+      error: 'خطا در حذف گفتگو.'
     });
   }
 });

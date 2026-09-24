@@ -219,7 +219,7 @@ fun RegisterScreen(
             OutlinedTextField(
                 value = passwordInput,
                 onValueChange = onPasswordChange,
-                label = { Text("رمز عبور (حداقل ۶ کاراکتر)") },
+                label = { Text("رمز عبور (حداقل 6 کاراکتر)") },
                 leadingIcon = {
                     Icon(Icons.Default.Lock, contentDescription = "Password", tint = CyberCyan)
                 },

@@ -47,8 +47,8 @@
 | `DATABASE_URL` | آدرس اتصال به PostgreSQL در Render | `postgres://user:pass@dpg-xxx.render.com/bigigpt_db` |
 | `JWT_SECRET` | کلید مخفی برای امضا و اعتبارسنجی توکن‌های JWT | یک رشته تصادفی و امن (حداقل ۳۲ کاراکتر) |
 | `GROQ_API_KEY` | کلید دسترسی به سرویس هوش مصنوعی Groq | `gsk_...` |
-| `GROQ_CHAT_MODEL` | مدل زبانی چت | `llama-3.3-70b-versatile` |
-| `GROQ_VISION_MODEL` | مدل تحلیل تصاویر چندرسانه‌ای | `llama-3.2-11b-vision-preview` |
+| `GROQ_MODEL` | مدل زبانی چت (خوانده‌شده از متغیر محیطی بدون fallback هاردکد) | `openai/gpt-oss-120b` |
+| `GROQ_VISION_MODEL` | مدل تحلیل تصاویر چندرسانه‌ای (خوانده‌شده از متغیر محیطی بدون fallback هاردکد) | `qwen/qwen3.8-27b` |
 
 ---
 
@@ -313,7 +313,7 @@ CREATE TABLE IF NOT EXISTS messages (
     "content": "سلام! یک ایده عالی برای شروع کسب‌وکار ..."
   },
   "reply": "سلام! یک ایده عالی برای شروع کسب‌وکار ...",
-  "model": "llama-3.3-70b-versatile",
+  "model": "openai/gpt-oss-120b",
   "usage": {
     "prompt_tokens": 45,
     "completion_tokens": 120,
@@ -324,15 +324,52 @@ CREATE TABLE IF NOT EXISTS messages (
 }
 ```
 
-### ۵.۳. مدیریت خطاها و کدهای وضعیت HTTP
+### ۵.۳. اندپوینت اختصاصی تحلیل تصویر (`POST /api/chat/analyze-image` یا `POST /api/images/analyze`)
+
+- **URL:** `/api/chat/analyze-image` (یا `/api/images/analyze`)
+- **Method:** `POST`
+- **Headers:**
+  - `Content-Type: application/json`
+  - `Authorization: Bearer <YOUR_JWT_TOKEN>`
+
+**ساختار درخواست (Request Body):**
+```json
+{
+  "image_base64": "<BASE64_STRING_WITHOUT_PREFIX>",
+  "mime_type": "image/jpeg",
+  "prompt": "لطفاً این تصویر را با دقت و به زبان فارسی تحلیل و توصیف کن.",
+  "conversation_id": 1
+}
+```
+
+**ساختار پاسخ موفق (HTTP 200 OK):**
+```json
+{
+  "success": true,
+  "analysis": "در این تصویر یک نمودار فنی با جزئیات...",
+  "reply": "در این تصویر یک نمودار فنی با جزئیات...",
+  "model": "qwen/qwen3.8-27b",
+  "usage": {
+    "prompt_tokens": 820,
+    "completion_tokens": 180,
+    "total_tokens": 1000
+  },
+  "conversation_id": 1,
+  "created_at": "2026-09-17T10:42:00.000Z"
+}
+```
+
+### ۵.۴. مدیریت خطاها و کدهای وضعیت HTTP
 
 | کد وضعیت | پیام خطا | علت |
 | :--- | :--- | :--- |
-| `400 Bad Request` | `متن پیام نمی‌تواند خالی باشد.` یا `طول پیام ارسالی بیش از حد مجاز است.` | پیام کاربر خالی است یا از ۴۰۰۰ کاراکتر فراتر رفته است. |
+| `400 Bad Request` | `تصویر جهت تحلیل ارسال نشده است.` یا `فرمت تصویر پشتیبانی نمی‌شود.` | عدم ارسال تصویر یا ارسال فرمت غیرمجاز (فقط JPEG, PNG, WEBP مجاز هستند). |
 | `401 Unauthorized` | `توکن احراز هویت ارسال نشده است.` یا `نشست کاربری منقضی شده است.` | توکن منقضی یا نامعتبر است (اپلیکیشن اندروید فوراً به صفحه ورود هدایت می‌کند). |
+| `413 Payload Too Large` | `حجم تصویر ارسالی بیش از حد مجاز است. حداکثر ۱۲ مگابایت مجاز می‌باشد.` | حجم Base64 تصویر بیش از حد مجاز سرور است. |
 | `429 Too Many Requests` | `تعداد درخواست‌های شما بیش از حد مجاز است. لطفاً کمی صبر کنید.` | محدودیت ارسال درخواست (Rate Limiting) فعال شده است. |
+| `500 Internal Server Error` | `GROQ_VISION_MODEL environment variable is not configured...` | متغیر محیطی مدل در Render تنظیم نشده است. |
 | `502 / 503 Bad Gateway` | `سرویس هوش مصنوعی در حال حاضر در دسترس نیست.` | قطعی موقت در ارتباط با سرورهای GROQ. |
-| `504 Gateway Timeout` | `زمان انتظار برای دریافت پاسخ هوش مصنوعی به پایان رسید (Timeout).` | عدم دریافت پاسخ در مدت ۳۵ ثانیه. |
+| `504 Gateway Timeout` | `زمان انتظار برای دریافت پاسخ هوش مصنوعی به پایان رسید (Timeout).` | عدم دریافت پاسخ در مدت ۴۵ ثانیه برای پردازش بینایی. |
 
 ---
 
@@ -372,10 +409,11 @@ CREATE TABLE IF NOT EXISTS messages (
 
 ---
 
-## ۶. تنظیم آدرس سرور در اپلیکیشن اندروید
+## ۷. تنظیم آدرس سرور در اپلیکیشن اندروید
 
 در اپلیکیشن اندروید BIGI GPT:
-1. در بالای صفحه ورود (Login) یا چت اصلی، آیکون تنظیمات ⚙️ وجود دارد.
-2. با کلیک روی آن، دیالوگ **Server Settings** باز می‌شود.
-3. کاربر می‌تواند آدرس سرور Render اختصاصی خود را وارد کرده و دکمه **بررسی اتصال (Test Connection)** را بزند تا سلامت سرور و دیتابیس بررسی شود.
-4. با زدن **ذخیره و اعمال**، Retrofit و OkHttp فوراً به آدرس سرور جدید متصل می‌شوند.
+1. آدرس پیش‌فرض Production روی **`https://bigi-gpt.onrender.com/`** تنظیم شده است.
+2. در بالای صفحه ورود (Login) یا چت اصلی، آیکون تنظیمات سرور وجود دارد.
+3. با کلیک روی آن، دیالوگ **تنظیمات سرور Backend** باز می‌شود و کاربر در صورت تمایل می‌تواند آدرس سرور اختصاصی دیگری را وارد کرده یا دکمه **«Production پیش‌فرض»** را لمس کند.
+4. دکمه **«تست اتصال به سرور»** اندپوینت `https://bigi-gpt.onrender.com/api/health` را صدا می‌زند تا سلامت اتصال به سرور و دیتابیس Render بررسی شود.
+5. با زدن **ذخیره**، کلاینت Retrofit فوراً به سرور متصل می‌شود.

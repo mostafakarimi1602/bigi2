@@ -57,8 +57,8 @@ Render PostgreSQL Database       GROQ API (Llama 3.3 / Vision)
    - `DATABASE_URL`: آدرس کپی شده از مرحله دیتابیس
    - `JWT_SECRET`: یک رشته امن و طولانی برای امضای توکن‌ها
    - `GROQ_API_KEY`: کلید API دریافت شده از [console.groq.com](https://console.groq.com/keys)
-   - `GROQ_CHAT_MODEL`: `llama-3.3-70b-versatile`
-   - `GROQ_VISION_MODEL`: `llama-3.2-11b-vision-preview`
+   - `GROQ_MODEL`: `openai/gpt-oss-120b` (الزامی برای انتخاب مدل هوش مصنوعی در Render)
+   - `GROQ_VISION_MODEL`: `qwen/qwen3.8-27b` (الزامی برای تحلیل تصویر چندرسانه‌ای در Render)
 5. روی **Create Web Service** کلیک کنید.
 6. پس از دیپلوی، آدرس سرور شما به صورت زیر خواهد بود:
    `https://your-service-name.onrender.com`

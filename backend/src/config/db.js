@@ -9,10 +9,18 @@ const memoryStore = {
   users: [],
   conversations: [],
   messages: [],
+  images: [],
   imageRequests: [],
+  userUsage: [],
+  subscriptions: [],
+  usageEvents: [],
   nextUserId: 1,
   nextConvId: 1,
-  nextMsgId: 1
+  nextMsgId: 1,
+  nextImageId: 1,
+  nextUsageId: 1,
+  nextSubId: 1,
+  nextEventId: 1
 };
 
 if (process.env.DATABASE_URL) {
@@ -77,6 +85,76 @@ async function initDatabase() {
         status VARCHAR(30) DEFAULT 'completed',
         created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
       );
+
+      CREATE TABLE IF NOT EXISTS user_usage (
+        id SERIAL PRIMARY KEY,
+        user_id INTEGER NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
+        chat_count INTEGER DEFAULT 0,
+        image_analysis_count INTEGER DEFAULT 0,
+        last_reset_date DATE DEFAULT CURRENT_DATE,
+        created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_user_usage_user_id ON user_usage(user_id);
+
+      CREATE TABLE IF NOT EXISTS subscriptions (
+        id SERIAL PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        plan_id VARCHAR(50) NOT NULL,
+        status VARCHAR(50) NOT NULL DEFAULT 'ACTIVE',
+        purchase_token TEXT,
+        start_date TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+        expire_date TIMESTAMP WITH TIME ZONE,
+        created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_subscriptions_user_id ON subscriptions(user_id);
+      CREATE INDEX IF NOT EXISTS idx_subscriptions_token ON subscriptions(purchase_token);
+
+      CREATE TABLE IF NOT EXISTS usage_events (
+        id SERIAL PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        event_type VARCHAR(20) NOT NULL CHECK (event_type IN ('chat', 'image')),
+        created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_usage_events_user_type_time ON usage_events(user_id, event_type, created_at DESC);
+
+      -- Images Table for 24-Hour Auto-Purge
+      CREATE TABLE IF NOT EXISTS images (
+        id SERIAL PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        chat_id INTEGER REFERENCES conversations(id) ON DELETE CASCADE,
+        image_data TEXT,
+        mime_type VARCHAR(50) DEFAULT 'image/jpeg',
+        storage_type VARCHAR(20) DEFAULT 'base64',
+        created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+        expires_at TIMESTAMP WITH TIME ZONE DEFAULT (CURRENT_TIMESTAMP + INTERVAL '24 hours')
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_images_user_id ON images(user_id);
+      CREATE INDEX IF NOT EXISTS idx_images_chat_id ON images(chat_id);
+      CREATE INDEX IF NOT EXISTS idx_images_created_at ON images(created_at);
+      CREATE INDEX IF NOT EXISTS idx_images_expires_at ON images(expires_at);
+
+      -- Safe Migrations for Chat History, Auto-Deletion & Expiry
+      ALTER TABLE conversations ADD COLUMN IF NOT EXISTS last_accessed_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP;
+      ALTER TABLE conversations ADD COLUMN IF NOT EXISTS last_activity_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP;
+      CREATE INDEX IF NOT EXISTS idx_conversations_last_accessed_at ON conversations(last_accessed_at);
+      CREATE INDEX IF NOT EXISTS idx_conversations_last_activity_at ON conversations(last_activity_at);
+
+      ALTER TABLE image_requests ADD COLUMN IF NOT EXISTS expires_at TIMESTAMP WITH TIME ZONE DEFAULT (CURRENT_TIMESTAMP + INTERVAL '24 hours');
+      ALTER TABLE messages ADD COLUMN IF NOT EXISTS expires_at TIMESTAMP WITH TIME ZONE;
+      ALTER TABLE messages ADD COLUMN IF NOT EXISTS chat_id INTEGER;
+      ALTER TABLE messages ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMP WITH TIME ZONE;
+      ALTER TABLE conversations ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMP WITH TIME ZONE;
+      CREATE INDEX IF NOT EXISTS idx_conversations_deleted_at ON conversations(deleted_at);
+      CREATE INDEX IF NOT EXISTS idx_messages_chat_id ON messages(chat_id);
+
+      -- Compatibility view: chats alias for active conversations
+      CREATE OR REPLACE VIEW chats AS SELECT * FROM conversations WHERE deleted_at IS NULL;
     `);
 
     client.release();
@@ -132,19 +210,24 @@ const db = {
     return { id: newUser.id, name: newUser.name, email: newUser.email, created_at: newUser.created_at };
   },
 
-  async saveMessage({ conversation_id, user_id, sender, content, image_url }) {
+  async saveMessage({ conversation_id, chat_id, user_id, sender, role, content, image_url }) {
+    const finalConvId = conversation_id || chat_id || null;
+    const finalSender = sender || role || 'user';
     if (isPostgresReady && pool) {
       const res = await pool.query(
-        'INSERT INTO messages (conversation_id, user_id, sender, content, image_url) VALUES ($1, $2, $3, $4, $5) RETURNING *',
-        [conversation_id || null, user_id, sender, content, image_url || null]
+        'INSERT INTO messages (conversation_id, chat_id, user_id, sender, content, image_url) VALUES ($1, $1, $2, $3, $4, $5) RETURNING *',
+        [finalConvId, user_id, finalSender, content, image_url || null]
       );
-      return res.rows[0];
+      const row = res.rows[0];
+      return row ? { ...row, role: row.sender, chat_id: row.conversation_id } : row;
     }
     const msg = {
       id: memoryStore.nextMsgId++,
-      conversation_id: conversation_id || null,
+      conversation_id: finalConvId,
+      chat_id: finalConvId,
       user_id,
-      sender,
+      sender: finalSender,
+      role: finalSender,
       content,
       image_url: image_url || null,
       created_at: new Date().toISOString()
@@ -153,15 +236,695 @@ const db = {
     return msg;
   },
 
-  async getMessagesByConversation(convId, userId) {
+  async createConversation(userId, title = 'گفتگوی جدید') {
+    const uid = Number(userId);
     if (isPostgresReady && pool) {
       const res = await pool.query(
-        'SELECT * FROM messages WHERE conversation_id = $1 AND user_id = $2 ORDER BY created_at ASC',
-        [convId, userId]
+        'INSERT INTO conversations (user_id, title, last_accessed_at, last_activity_at) VALUES ($1, $2, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP) RETURNING *',
+        [uid, title]
+      );
+      return res.rows[0];
+    }
+    const conv = {
+      id: memoryStore.nextConvId++,
+      user_id: uid,
+      title,
+      last_accessed_at: new Date().toISOString(),
+      last_activity_at: new Date().toISOString(),
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString()
+    };
+    memoryStore.conversations.push(conv);
+    return conv;
+  },
+
+  async getConversations(userId) {
+    const uid = Number(userId);
+    await this.cleanupExpiredConversations(48);
+    if (isPostgresReady && pool) {
+      // Touch user conversations access time when history is viewed
+      await pool.query(
+        'UPDATE conversations SET last_accessed_at = CURRENT_TIMESTAMP WHERE user_id = $1 AND (deleted_at IS NULL)',
+        [uid]
+      );
+      const res = await pool.query(
+        `SELECT id, user_id, title, 
+                COALESCE(last_accessed_at, last_activity_at, updated_at, created_at) AS last_accessed_at,
+                COALESCE(last_activity_at, updated_at, created_at) AS last_activity_at, 
+                created_at, updated_at 
+         FROM conversations 
+         WHERE user_id = $1 AND (deleted_at IS NULL)
+         ORDER BY COALESCE(last_activity_at, updated_at, created_at) DESC`,
+        [uid]
       );
       return res.rows;
     }
-    return memoryStore.messages.filter((m) => m.conversation_id === Number(convId) && m.user_id === Number(userId));
+    const cutoff = Date.now() - (48 * 60 * 60 * 1000);
+    const userConvs = memoryStore.conversations.filter(c => c.user_id === uid && !c.deleted_at && new Date(c.last_accessed_at || c.last_activity_at || c.updated_at || c.created_at).getTime() >= cutoff);
+    userConvs.forEach(c => { c.last_accessed_at = new Date().toISOString(); });
+    return userConvs.sort((a, b) => new Date(b.last_activity_at || b.updated_at || b.created_at).getTime() - new Date(a.last_activity_at || a.updated_at || a.created_at).getTime());
+  },
+
+  async getConversationById(convId, userId) {
+    const cid = Number(convId);
+    const uid = Number(userId);
+    if (isPostgresReady && pool) {
+      const res = await pool.query(
+        `SELECT * FROM conversations 
+         WHERE id = $1 AND user_id = $2 AND (deleted_at IS NULL)
+           AND COALESCE(last_accessed_at, last_activity_at, updated_at, created_at) >= (CURRENT_TIMESTAMP - INTERVAL '48 hours')
+         LIMIT 1`,
+        [cid, uid]
+      );
+      if (res.rows.length === 0) return null;
+      await pool.query(
+        'UPDATE conversations SET last_accessed_at = CURRENT_TIMESTAMP, last_activity_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE id = $1',
+        [cid]
+      );
+      return res.rows[0];
+    }
+    const cutoff = Date.now() - (48 * 60 * 60 * 1000);
+    const conv = memoryStore.conversations.find(c => c.id === cid && c.user_id === uid && !c.deleted_at && new Date(c.last_accessed_at || c.last_activity_at || c.updated_at || c.created_at).getTime() >= cutoff);
+    if (conv) {
+      conv.last_accessed_at = new Date().toISOString();
+      conv.last_activity_at = new Date().toISOString();
+      conv.updated_at = new Date().toISOString();
+    }
+    return conv || null;
+  },
+
+  async touchConversation(convId) {
+    const cid = Number(convId);
+    if (!cid) return;
+    if (isPostgresReady && pool) {
+      await pool.query(
+        'UPDATE conversations SET last_accessed_at = CURRENT_TIMESTAMP, last_activity_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE id = $1 AND (deleted_at IS NULL)',
+        [cid]
+      );
+      return;
+    }
+    const conv = memoryStore.conversations.find(c => c.id === cid && !c.deleted_at);
+    if (conv) {
+      conv.last_accessed_at = new Date().toISOString();
+      conv.last_activity_at = new Date().toISOString();
+      conv.updated_at = new Date().toISOString();
+    }
+  },
+
+  async deleteConversation(convId, userId) {
+    const cid = Number(convId);
+    const uid = Number(userId);
+    if (isPostgresReady && pool) {
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        // Delete related images safely
+        try {
+          await client.query('DELETE FROM images WHERE chat_id = $1', [cid]);
+        } catch (_) {}
+        // Delete related messages (both conversation_id and chat_id)
+        await client.query('DELETE FROM messages WHERE conversation_id = $1 OR chat_id = $1', [cid]);
+        // Soft delete mark for views / queries checking deleted_at
+        try {
+          await client.query('UPDATE conversations SET deleted_at = CURRENT_TIMESTAMP WHERE id = $1 AND user_id = $2', [cid, uid]);
+        } catch (_) {}
+        try {
+          await client.query('UPDATE chats SET deleted_at = CURRENT_TIMESTAMP WHERE id = $1 AND user_id = $2', [cid, uid]);
+        } catch (_) {}
+        // Hard delete conversation record from PostgreSQL (conversations and chats)
+        let rowCount = 0;
+        try {
+          const res = await client.query('DELETE FROM conversations WHERE id = $1 AND user_id = $2 RETURNING id', [cid, uid]);
+          rowCount += res.rowCount || 0;
+        } catch (_) {}
+        try {
+          const resChats = await client.query('DELETE FROM chats WHERE id = $1 AND user_id = $2 RETURNING id', [cid, uid]);
+          rowCount += resChats.rowCount || 0;
+        } catch (_) {}
+        await client.query('COMMIT');
+        return rowCount > 0;
+      } catch (err) {
+        await client.query('ROLLBACK');
+        console.error('Error in deleteConversation transaction:', err);
+        throw err;
+      } finally {
+        client.release();
+      }
+    }
+    const idx = memoryStore.conversations.findIndex(c => c.id === cid && c.user_id === uid);
+    if (idx !== -1) {
+      memoryStore.conversations.splice(idx, 1);
+      memoryStore.messages = (memoryStore.messages || []).filter(m => m.conversation_id !== cid && m.chat_id !== cid);
+      memoryStore.images = (memoryStore.images || []).filter(img => img.chat_id !== cid);
+      return true;
+    }
+    return false;
+  },
+
+  async cleanupExpiredConversations(hours = 48) {
+    if (isPostgresReady && pool) {
+      // 1. Delete associated images and messages before deleting conversations to avoid orphan records
+      await pool.query(
+        `DELETE FROM images 
+         WHERE chat_id IN (
+           SELECT id FROM conversations 
+           WHERE COALESCE(last_accessed_at, last_activity_at, updated_at, created_at) < (CURRENT_TIMESTAMP - ($1 || ' hours')::interval)
+         )`,
+        [hours]
+      );
+      await pool.query(
+        `DELETE FROM messages 
+         WHERE conversation_id IN (
+           SELECT id FROM conversations 
+           WHERE COALESCE(last_accessed_at, last_activity_at, updated_at, created_at) < (CURRENT_TIMESTAMP - ($1 || ' hours')::interval)
+         )`,
+        [hours]
+      );
+      // 2. Delete conversations (never touches users or subscriptions!)
+      const res = await pool.query(
+        `DELETE FROM conversations 
+         WHERE COALESCE(last_accessed_at, last_activity_at, updated_at, created_at) < (CURRENT_TIMESTAMP - ($1 || ' hours')::interval)
+         RETURNING id`,
+        [hours]
+      );
+      return res.rowCount || 0;
+    }
+    const cutoff = Date.now() - (hours * 60 * 60 * 1000);
+    const expiredIds = new Set();
+    memoryStore.conversations = memoryStore.conversations.filter(c => {
+      const time = new Date(c.last_accessed_at || c.last_activity_at || c.updated_at || c.created_at).getTime();
+      if (time < cutoff) {
+        expiredIds.add(c.id);
+        return false;
+      }
+      return true;
+    });
+    memoryStore.messages = memoryStore.messages.filter(m => !expiredIds.has(m.conversation_id));
+    memoryStore.images = memoryStore.images.filter(img => !expiredIds.has(img.chat_id));
+    return expiredIds.size;
+  },
+
+  async cleanupExpiredImages(hours = 24) {
+    if (isPostgresReady && pool) {
+      // Delete expired images table records (Storage/Base64)
+      const imgRes = await pool.query(
+        `DELETE FROM images 
+         WHERE created_at < (CURRENT_TIMESTAMP - ($1 || ' hours')::interval)
+            OR (expires_at IS NOT NULL AND expires_at < CURRENT_TIMESTAMP)
+         RETURNING id`,
+        [hours]
+      );
+      // Delete expired legacy image_requests records
+      await pool.query(
+        `DELETE FROM image_requests 
+         WHERE created_at < (CURRENT_TIMESTAMP - ($1 || ' hours')::interval)`,
+        [hours]
+      );
+      // Clear image_url from messages older than 24 hours
+      await pool.query(
+        `UPDATE messages 
+         SET image_url = NULL 
+         WHERE image_url IS NOT NULL 
+           AND created_at < (CURRENT_TIMESTAMP - ($1 || ' hours')::interval)`,
+        [hours]
+      );
+      return imgRes.rowCount || 0;
+    }
+    const cutoff = Date.now() - (hours * 60 * 60 * 1000);
+    const beforeCount = memoryStore.images.length;
+    memoryStore.images = memoryStore.images.filter(img => {
+      const isExpired = img.expires_at ? new Date(img.expires_at).getTime() < Date.now() : false;
+      return new Date(img.created_at).getTime() >= cutoff && !isExpired;
+    });
+    memoryStore.imageRequests = memoryStore.imageRequests.filter(r => new Date(r.created_at).getTime() >= cutoff);
+    memoryStore.messages.forEach(m => {
+      if (m.image_url && new Date(m.created_at).getTime() < cutoff) {
+        m.image_url = null;
+      }
+    });
+    return beforeCount - memoryStore.images.length;
+  },
+
+  async saveImageRecord({ user_id, chat_id = null, image_data, mime_type = 'image/jpeg', storage_type = 'base64' }) {
+    const uid = Number(user_id);
+    const cid = chat_id ? Number(chat_id) : null;
+    if (isPostgresReady && pool) {
+      const res = await pool.query(
+        `INSERT INTO images (user_id, chat_id, image_data, mime_type, storage_type, created_at, expires_at)
+         VALUES ($1, $2, $3, $4, $5, CURRENT_TIMESTAMP, (CURRENT_TIMESTAMP + INTERVAL '24 hours'))
+         RETURNING id, user_id, chat_id, mime_type, storage_type, created_at, expires_at`,
+        [uid, cid, image_data, mime_type, storage_type]
+      );
+      return res.rows[0];
+    }
+    const record = {
+      id: memoryStore.nextImageId++,
+      user_id: uid,
+      chat_id: cid,
+      image_data,
+      mime_type,
+      storage_type,
+      created_at: new Date().toISOString(),
+      expires_at: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString()
+    };
+    memoryStore.images.push(record);
+    return record;
+  },
+
+  async getMessagesByConversation(convId, userId) {
+    const cid = Number(convId);
+    const uid = Number(userId);
+    // Cleanup expired before fetching messages
+    await this.cleanupExpiredImages(24);
+    if (isPostgresReady && pool) {
+      const res = await pool.query(
+        `SELECT m.id, m.conversation_id, COALESCE(m.chat_id, m.conversation_id) AS chat_id, m.user_id,
+                m.sender, m.sender AS role, m.content, m.image_url, m.created_at
+         FROM messages m
+         JOIN conversations c ON (m.conversation_id = c.id OR m.chat_id = c.id)
+         WHERE (m.conversation_id = $1 OR m.chat_id = $1) AND c.user_id = $2
+           AND (c.deleted_at IS NULL)
+           AND COALESCE(c.last_accessed_at, c.last_activity_at, c.updated_at, c.created_at) >= (CURRENT_TIMESTAMP - INTERVAL '48 hours')
+         ORDER BY m.created_at ASC`,
+        [cid, uid]
+      );
+      return res.rows;
+    }
+    const cutoff = Date.now() - (48 * 60 * 60 * 1000);
+    const conv = memoryStore.conversations.find(c => c.id === cid && c.user_id === uid && !c.deleted_at);
+    if (!conv || new Date(conv.last_accessed_at || conv.last_activity_at || conv.updated_at || conv.created_at).getTime() < cutoff) {
+      return [];
+    }
+    return memoryStore.messages
+      .filter((m) => (m.conversation_id === cid || m.chat_id === cid))
+      .map(m => ({ ...m, role: m.role || m.sender, chat_id: m.conversation_id || m.chat_id }));
+  },
+
+  // --- Phase 5: Usage & Subscription Helpers ---
+  async getOrResetDailyUsage(userId) {
+    const uid = Number(userId);
+    const today = new Date().toISOString().split('T')[0];
+    if (isPostgresReady && pool) {
+      const res = await pool.query(
+        `INSERT INTO user_usage (user_id, chat_count, image_analysis_count, last_reset_date, created_at, updated_at)
+         VALUES ($1, 0, 0, CURRENT_DATE, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+         ON CONFLICT (user_id) DO UPDATE
+           SET chat_count = CASE WHEN user_usage.last_reset_date < CURRENT_DATE THEN 0 ELSE user_usage.chat_count END,
+               image_analysis_count = CASE WHEN user_usage.last_reset_date < CURRENT_DATE THEN 0 ELSE user_usage.image_analysis_count END,
+               last_reset_date = CASE WHEN user_usage.last_reset_date < CURRENT_DATE THEN CURRENT_DATE ELSE user_usage.last_reset_date END,
+               updated_at = CURRENT_TIMESTAMP
+         RETURNING id, user_id, chat_count, image_analysis_count, last_reset_date`,
+        [uid]
+      );
+      return res.rows[0];
+    }
+    let usage = memoryStore.userUsage.find(u => u.user_id === uid);
+    if (!usage) {
+      usage = {
+        id: memoryStore.nextUsageId++,
+        user_id: uid,
+        chat_count: 0,
+        image_analysis_count: 0,
+        last_reset_date: today,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString()
+      };
+      memoryStore.userUsage.push(usage);
+      return { ...usage };
+    }
+    if (usage.last_reset_date !== today) {
+      usage.chat_count = 0;
+      usage.image_analysis_count = 0;
+      usage.last_reset_date = today;
+      usage.updated_at = new Date().toISOString();
+    }
+    return { ...usage };
+  },
+
+  async incrementDailyUsage(userId, eventType = 'chat') {
+    const uid = Number(userId);
+    const today = new Date().toISOString().split('T')[0];
+    await this.getOrResetDailyUsage(uid);
+
+    if (isPostgresReady && pool) {
+      const column = eventType === 'image' ? 'image_analysis_count' : 'chat_count';
+      const res = await pool.query(
+        `UPDATE user_usage
+         SET ${column} = ${column} + 1,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE user_id = $1
+         RETURNING id, user_id, chat_count, image_analysis_count, last_reset_date`,
+        [uid]
+      );
+      await pool.query(
+        `INSERT INTO usage_events (user_id, event_type, created_at) VALUES ($1, $2, CURRENT_TIMESTAMP)`,
+        [uid, eventType]
+      );
+      return res.rows[0];
+    }
+
+    const usage = memoryStore.userUsage.find(u => u.user_id === uid);
+    if (usage) {
+      if (eventType === 'image') {
+        usage.image_analysis_count = (usage.image_analysis_count || 0) + 1;
+      } else {
+        usage.chat_count = (usage.chat_count || 0) + 1;
+      }
+      usage.updated_at = new Date().toISOString();
+    }
+    memoryStore.usageEvents.push({
+      id: memoryStore.nextEventId++,
+      user_id: uid,
+      event_type: eventType,
+      created_at: new Date().toISOString()
+    });
+    return usage ? { ...usage } : null;
+  },
+
+  async getUserUsage(userId) {
+    const uid = Number(userId);
+    if (isPostgresReady && pool) {
+      const res = await pool.query(
+        'SELECT id, user_id, chat_count, image_analysis_count, last_reset_date, created_at, updated_at FROM user_usage WHERE user_id = $1 LIMIT 1',
+        [uid]
+      );
+      return res.rows[0] || null;
+    }
+    const usage = memoryStore.userUsage.find((u) => u.user_id === uid);
+    return usage ? { ...usage } : null;
+  },
+
+  async createUserUsage(userId, { chat_count = 0, image_analysis_count = 0, last_reset_date = new Date().toISOString().split('T')[0] } = {}) {
+    const uid = Number(userId);
+    if (isPostgresReady && pool) {
+      const res = await pool.query(
+        `INSERT INTO user_usage (user_id, chat_count, image_analysis_count, last_reset_date, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+         ON CONFLICT (user_id) DO UPDATE SET updated_at = CURRENT_TIMESTAMP
+         RETURNING id, user_id, chat_count, image_analysis_count, last_reset_date, created_at, updated_at`,
+        [uid, chat_count, image_analysis_count, last_reset_date]
+      );
+      return res.rows[0];
+    }
+    let existing = memoryStore.userUsage.find((u) => u.user_id === uid);
+    if (existing) {
+      existing.updated_at = new Date().toISOString();
+      return { ...existing };
+    }
+    const newUsage = {
+      id: memoryStore.nextUsageId++,
+      user_id: uid,
+      chat_count,
+      image_analysis_count,
+      last_reset_date,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString()
+    };
+    memoryStore.userUsage.push(newUsage);
+    return { ...newUsage };
+  },
+
+  async resetUserUsage(userId, resetDate = new Date().toISOString().split('T')[0]) {
+    const uid = Number(userId);
+    if (isPostgresReady && pool) {
+      const res = await pool.query(
+        `UPDATE user_usage 
+         SET chat_count = 0, image_analysis_count = 0, last_reset_date = $2, updated_at = CURRENT_TIMESTAMP
+         WHERE user_id = $1
+         RETURNING id, user_id, chat_count, image_analysis_count, last_reset_date, created_at, updated_at`,
+        [uid, resetDate]
+      );
+      return res.rows[0] || null;
+    }
+    const existing = memoryStore.userUsage.find((u) => u.user_id === uid);
+    if (existing) {
+      existing.chat_count = 0;
+      existing.image_analysis_count = 0;
+      existing.last_reset_date = resetDate;
+      existing.updated_at = new Date().toISOString();
+      return { ...existing };
+    }
+    return this.createUserUsage(uid, { chat_count: 0, image_analysis_count: 0, last_reset_date: resetDate });
+  },
+
+  async incrementChatCount(userId) {
+    const uid = Number(userId);
+    if (isPostgresReady && pool) {
+      const res = await pool.query(
+        `UPDATE user_usage 
+         SET chat_count = chat_count + 1, updated_at = CURRENT_TIMESTAMP
+         WHERE user_id = $1
+         RETURNING id, user_id, chat_count, image_analysis_count, last_reset_date, created_at, updated_at`,
+        [uid]
+      );
+      return res.rows[0] || null;
+    }
+    const existing = memoryStore.userUsage.find((u) => u.user_id === uid);
+    if (existing) {
+      existing.chat_count = (existing.chat_count || 0) + 1;
+      existing.updated_at = new Date().toISOString();
+      return { ...existing };
+    }
+    return this.createUserUsage(uid, { chat_count: 1 });
+  },
+
+  async incrementImageCount(userId) {
+    const uid = Number(userId);
+    if (isPostgresReady && pool) {
+      const res = await pool.query(
+        `UPDATE user_usage 
+         SET image_analysis_count = image_analysis_count + 1, updated_at = CURRENT_TIMESTAMP
+         WHERE user_id = $1
+         RETURNING id, user_id, chat_count, image_analysis_count, last_reset_date, created_at, updated_at`,
+        [uid]
+      );
+      return res.rows[0] || null;
+    }
+    const existing = memoryStore.userUsage.find((u) => u.user_id === uid);
+    if (existing) {
+      existing.image_analysis_count = (existing.image_analysis_count || 0) + 1;
+      existing.updated_at = new Date().toISOString();
+      return { ...existing };
+    }
+    return this.createUserUsage(uid, { image_analysis_count: 1 });
+  },
+
+  async getUserSubscription(userId) {
+    const uid = Number(userId);
+    if (isPostgresReady && pool) {
+      const res = await pool.query(
+        `SELECT id, user_id, plan_id, status, purchase_token, start_date, expire_date, created_at, updated_at
+         FROM subscriptions 
+         WHERE user_id = $1 AND status = 'ACTIVE'
+         ORDER BY id DESC LIMIT 1`,
+        [uid]
+      );
+      return res.rows[0] || null;
+    }
+    const activeSub = memoryStore.subscriptions
+      .slice()
+      .reverse()
+      .find((s) => s.user_id === uid && s.status === 'ACTIVE');
+    return activeSub ? { ...activeSub } : null;
+  },
+
+  async createSubscription({ user_id, plan_id, status = 'ACTIVE', purchase_token = null, start_date = new Date().toISOString(), expire_date = null }) {
+    const uid = Number(user_id);
+    if (isPostgresReady && pool) {
+      const res = await pool.query(
+        `INSERT INTO subscriptions (user_id, plan_id, status, purchase_token, start_date, expire_date, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+         RETURNING id, user_id, plan_id, status, purchase_token, start_date, expire_date, created_at, updated_at`,
+        [uid, plan_id, status, purchase_token, start_date, expire_date]
+      );
+      return res.rows[0];
+    }
+    const newSub = {
+      id: memoryStore.nextSubId++,
+      user_id: uid,
+      plan_id,
+      status,
+      purchase_token,
+      start_date,
+      expire_date,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString()
+    };
+    memoryStore.subscriptions.push(newSub);
+    return { ...newSub };
+  },
+
+  async updateSubscriptionStatus(subscriptionId, status) {
+    const sid = Number(subscriptionId);
+    if (isPostgresReady && pool) {
+      const res = await pool.query(
+        `UPDATE subscriptions 
+         SET status = $2, updated_at = CURRENT_TIMESTAMP
+         WHERE id = $1
+         RETURNING *`,
+        [sid, status]
+      );
+      return res.rows[0] || null;
+    }
+    const sub = memoryStore.subscriptions.find((s) => s.id === sid);
+    if (sub) {
+      sub.status = status;
+      sub.updated_at = new Date().toISOString();
+      return { ...sub };
+    }
+    return null;
+  },
+
+  async getSubscriptionByToken(purchaseToken) {
+    if (!purchaseToken) return null;
+    if (isPostgresReady && pool) {
+      const res = await pool.query(
+        `SELECT id, user_id, plan_id, status, purchase_token, start_date, expire_date, created_at, updated_at
+         FROM subscriptions 
+         WHERE purchase_token = $1
+         LIMIT 1`,
+        [purchaseToken]
+      );
+      return res.rows[0] || null;
+    }
+    const found = memoryStore.subscriptions.find((s) => s.purchase_token === purchaseToken);
+    return found ? { ...found } : null;
+  },
+
+  // --- Phase 7: Rolling 24-Hour Usage Events Methods ---
+  async recordUsageEvent(userId, eventType) {
+    const uid = Number(userId);
+    if (isPostgresReady && pool) {
+      const res = await pool.query(
+        `INSERT INTO usage_events (user_id, event_type, created_at)
+         VALUES ($1, $2, CURRENT_TIMESTAMP)
+         RETURNING id, user_id, event_type, created_at`,
+        [uid, eventType]
+      );
+      return res.rows[0];
+    }
+    const event = {
+      id: memoryStore.nextEventId++,
+      user_id: uid,
+      event_type: eventType,
+      created_at: new Date().toISOString()
+    };
+    memoryStore.usageEvents.push(event);
+    return event;
+  },
+
+  async getRollingUsageCount(userId, eventType, windowHours = 24) {
+    const uid = Number(userId);
+    if (isPostgresReady && pool) {
+      const res = await pool.query(
+        `SELECT COUNT(*)::int AS count 
+         FROM usage_events 
+         WHERE user_id = $1 
+           AND event_type = $2 
+           AND created_at >= (CURRENT_TIMESTAMP - ($3 || ' hours')::interval)`,
+        [uid, eventType, windowHours]
+      );
+      return (res.rows[0] && res.rows[0].count) || 0;
+    }
+
+    const cutoff = Date.now() - (windowHours * 60 * 60 * 1000);
+    const count = memoryStore.usageEvents.filter((ev) => {
+      if (ev.user_id !== uid || ev.event_type !== eventType) return false;
+      const evTime = new Date(ev.created_at).getTime();
+      return evTime >= cutoff;
+    }).length;
+    return count;
+  },
+
+  /**
+   * Atomic check and reserve for rolling 24h limit.
+   * Ensures concurrent requests cannot bypass the limit.
+   */
+  async checkAndReserveUsage(userId, eventType, limit, windowHours = 24) {
+    const uid = Number(userId);
+    if (isPostgresReady && pool) {
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        // Advisory lock on (user_id, event_type) to serialize check-and-insert per user & type
+        const lockId = ((uid & 0xFFFF) << 16) | (eventType === 'chat' ? 1 : 2);
+        await client.query('SELECT pg_advisory_xact_lock($1)', [lockId]);
+
+        const res = await client.query(
+          `SELECT COUNT(*)::int AS count 
+           FROM usage_events 
+           WHERE user_id = $1 
+             AND event_type = $2 
+             AND created_at >= (CURRENT_TIMESTAMP - ($3 || ' hours')::interval)`,
+          [uid, eventType, windowHours]
+        );
+        const currentCount = (res.rows[0] && res.rows[0].count) || 0;
+
+        if (currentCount >= limit) {
+          await client.query('ROLLBACK');
+          return { allowed: false, currentCount, remaining: 0 };
+        }
+
+        await client.query(
+          `INSERT INTO usage_events (user_id, event_type, created_at)
+           VALUES ($1, $2, CURRENT_TIMESTAMP)`,
+          [uid, eventType]
+        );
+
+        await client.query('COMMIT');
+        return { allowed: true, currentCount: currentCount + 1, remaining: Math.max(0, limit - (currentCount + 1)) };
+      } catch (err) {
+        await client.query('ROLLBACK');
+        throw err;
+      } finally {
+        client.release();
+      }
+    }
+
+    // In-Memory atomic check and insert (synchronous block in single-threaded event loop)
+    const cutoff = Date.now() - (windowHours * 60 * 60 * 1000);
+    const currentCount = memoryStore.usageEvents.filter((ev) => {
+      if (ev.user_id !== uid || ev.event_type !== eventType) return false;
+      const evTime = new Date(ev.created_at).getTime();
+      return evTime >= cutoff;
+    }).length;
+
+    if (currentCount >= limit) {
+      return { allowed: false, currentCount, remaining: 0 };
+    }
+
+    memoryStore.usageEvents.push({
+      id: memoryStore.nextEventId++,
+      user_id: uid,
+      event_type: eventType,
+      created_at: new Date().toISOString()
+    });
+
+    return { allowed: true, currentCount: currentCount + 1, remaining: Math.max(0, limit - (currentCount + 1)) };
+  },
+
+  async getOldestUsageEventInWindow(userId, eventType, windowHours = 24) {
+    const uid = Number(userId);
+    if (isPostgresReady && pool) {
+      const res = await pool.query(
+        `SELECT created_at 
+         FROM usage_events 
+         WHERE user_id = $1 
+           AND event_type = $2 
+           AND created_at >= (CURRENT_TIMESTAMP - ($3 || ' hours')::interval)
+         ORDER BY created_at ASC 
+         LIMIT 1`,
+        [uid, eventType, windowHours]
+      );
+      return (res.rows[0] && res.rows[0].created_at) || null;
+    }
+
+    const cutoff = Date.now() - (windowHours * 60 * 60 * 1000);
+    const events = memoryStore.usageEvents
+      .filter((ev) => ev.user_id === uid && ev.event_type === eventType && new Date(ev.created_at).getTime() >= cutoff)
+      .sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime());
+
+    return events.length > 0 ? events[0].created_at : null;
   }
 };
 

@@ -15,4 +15,17 @@
 .cxx
 local.properties
 .env
+.env.local
+.build-outputs/
+node_modules/
+backend/node_modules/
+backend/.env
 debug.keystore
+debug.keystore.base64
+
+# Signing and Keystore Secrets
+keystore.properties
+*.jks
+*.keystore
+*.p12
+*.bks
