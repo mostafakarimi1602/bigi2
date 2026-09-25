@@ -33,6 +33,12 @@ const DISCOVERY_CACHE_TTL_MS = 15 * 60 * 1000; // 15 minutes
 const MODEL_FAILURE_COOLDOWN_MS = 60 * 1000; // 60 seconds
 const modelFailureTimestamps = new Map(); // modelId -> timestamp
 
+// Benchmark Constants & 24-Hour Cache
+const BENCHMARK_TEST_PROMPT = 'A futuristic cyberpunk city at night, cinematic lighting, ultra realistic, detailed architecture, 8k quality';
+const BENCHMARK_CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
+let cachedBenchmarkResult = null;
+let lastBenchmarkTimestamp = 0;
+
 /**
  * Strips secret tokens and IDs from messages before returning or logging
  */
@@ -137,6 +143,220 @@ function rankModels(modelsList) {
 
   scored.sort((a, b) => b.score - a.score);
   return scored.map(s => s.modelId);
+}
+
+/**
+ * Calculates model performance and quality score
+ * Formula: score = success_score + speed_score + quality_score
+ */
+function calculateModelScore({ success, response_time_ms = 0, image_size_kb = 0 }) {
+  if (!success) return 0;
+
+  // 1. Success baseline score
+  const success_score = 100;
+
+  // 2. Speed score (up to 50 pts, faster response = higher score)
+  let speed_score = 50 - Math.round(response_time_ms / 200);
+  if (speed_score > 50) speed_score = 50;
+  if (speed_score < 5) speed_score = 5;
+
+  // 3. Quality score (up to 30 pts based on image file size)
+  let quality_score = 10;
+  if (image_size_kb >= 200 && image_size_kb <= 3500) {
+    quality_score = 30; // Optimal detail and resolution
+  } else if (image_size_kb > 50) {
+    quality_score = 20;
+  }
+
+  return success_score + speed_score + quality_score;
+}
+
+/**
+ * Sorts candidate models by prioritizing healthy models over recently failed ones
+ */
+function applyFailureCooldown(modelsList) {
+  const now = Date.now();
+  return [...modelsList].sort((a, b) => {
+    const aFailed = modelFailureTimestamps.get(a);
+    const bFailed = modelFailureTimestamps.get(b);
+    const aInCooldown = aFailed && (now - aFailed < MODEL_FAILURE_COOLDOWN_MS);
+    const bInCooldown = bFailed && (now - bFailed < MODEL_FAILURE_COOLDOWN_MS);
+    if (aInCooldown && !bInCooldown) return 1;
+    if (!aInCooldown && bInCooldown) return -1;
+    return 0;
+  });
+}
+
+/**
+ * Runs a real image generation benchmark across Cloudflare Workers AI models.
+ * Results are cached for 24 hours. Normal image requests use this cache.
+ */
+async function runBenchmark({ accountId, apiToken, forceRefresh = false, prompt = BENCHMARK_TEST_PROMPT } = {}) {
+  const creds = (accountId && apiToken) ? { accountId, apiToken } : getCredentials();
+  const accId = creds.accountId.trim();
+  const token = creds.apiToken.trim();
+
+  const now = Date.now();
+  if (!forceRefresh && cachedBenchmarkResult && (now - lastBenchmarkTimestamp < BENCHMARK_CACHE_TTL_MS)) {
+    return { ...cachedBenchmarkResult, from_cache: true };
+  }
+
+  // 1. Discover models from Cloudflare AI Search
+  let discovered = [];
+  try {
+    discovered = await discoverImageModels(accId, token);
+  } catch (err) {
+    console.warn('[CloudflareImageService] Discovery warning during benchmark:', sanitizeMessage(err.message));
+  }
+
+  const candidateList = [...new Set([
+    ...(Array.isArray(discovered) && discovered.length > 0 ? discovered : []),
+    ...DEFAULT_FALLBACK_MODELS
+  ])];
+
+  const benchmarkResults = [];
+
+  // 2. Test each model with real image generation
+  for (const modelId of candidateList) {
+    const startTime = Date.now();
+    const url = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accId)}/ai/run/${modelId}`;
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 30000);
+
+    try {
+      const cfRes = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${token}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({ prompt }),
+        signal: controller.signal
+      });
+
+      clearTimeout(timeoutId);
+      const responseTimeMs = Date.now() - startTime;
+
+      if (cfRes.status === 401) {
+        const authErr = new Error('توکن Cloudflare نامعتبر یا منقضی شده است (Unauthorized).');
+        authErr.statusCode = 401;
+        throw authErr;
+      }
+      if (cfRes.status === 403) {
+        const permErr = new Error('توکن Cloudflare دسترسی لازم به Workers AI را ندارد (Forbidden).');
+        permErr.statusCode = 403;
+        throw permErr;
+      }
+
+      if (cfRes.ok) {
+        const parsed = await parseCloudflareResponse(cfRes, modelId);
+        const imageBytes = Buffer.byteLength(parsed.image_base64 || '', 'base64');
+        const imageSizeKb = Math.round((imageBytes / 1024) * 10) / 10;
+        const score = calculateModelScore({
+          success: true,
+          response_time_ms: responseTimeMs,
+          image_size_kb: imageSizeKb
+        });
+
+        benchmarkResults.push({
+          model: modelId,
+          model_id: modelId,
+          success: true,
+          response_time_ms: responseTimeMs,
+          output_format: parsed.mime_type || 'image/png',
+          image_size_kb: imageSizeKb,
+          score
+        });
+      } else {
+        let errorDetail = `Status ${cfRes.status}`;
+        try {
+          const errData = await cfRes.json();
+          if (errData && errData.errors && errData.errors[0]?.message) {
+            errorDetail = errData.errors[0].message;
+          }
+        } catch (_) {}
+
+        benchmarkResults.push({
+          model: modelId,
+          model_id: modelId,
+          success: false,
+          response_time_ms: responseTimeMs,
+          output_format: null,
+          image_size_kb: 0,
+          error: sanitizeMessage(errorDetail),
+          error_message: sanitizeMessage(errorDetail),
+          score: 0
+        });
+      }
+    } catch (err) {
+      clearTimeout(timeoutId);
+      if (err.statusCode === 401 || err.statusCode === 403) {
+        throw err;
+      }
+
+      const responseTimeMs = Date.now() - startTime;
+      const isTimeout = err.name === 'AbortError' || err.code === 'ETIMEDOUT';
+      const cleanErrMsg = isTimeout ? 'درخواست به اتمام زمان مجاز رسید (Timeout)' : sanitizeMessage(err.message);
+
+      benchmarkResults.push({
+        model: modelId,
+        model_id: modelId,
+        success: false,
+        response_time_ms: responseTimeMs,
+        output_format: null,
+        image_size_kb: 0,
+        error: cleanErrMsg,
+        error_message: cleanErrMsg,
+        score: 0
+      });
+    }
+  }
+
+  // 3. Ranking calculation: Sort successful models by score, remove/deprioritize failed models
+  const successfulModels = benchmarkResults.filter(r => r.success);
+  successfulModels.sort((a, b) => b.score - a.score);
+
+  const failedModels = benchmarkResults.filter(r => !r.success);
+  const rankedResults = [...successfulModels, ...failedModels];
+
+  const activeRankedModelIds = successfulModels.map(r => r.model);
+  const bestModel = activeRankedModelIds[0] || DEFAULT_FALLBACK_MODELS[0];
+
+  const benchmarkPayload = {
+    prompt,
+    timestamp: Date.now(),
+    cached_at: new Date().toISOString(),
+    expires_at: new Date(Date.now() + BENCHMARK_CACHE_TTL_MS).toISOString(),
+    cache_ttl_hours: 24,
+    from_cache: false,
+    total_tested: benchmarkResults.length,
+    successful_count: successfulModels.length,
+    failed_count: failedModels.length,
+    best_model: bestModel,
+    auto_selected_model: bestModel,
+    ranking: activeRankedModelIds.length > 0 ? activeRankedModelIds : DEFAULT_FALLBACK_MODELS,
+    models: rankedResults
+  };
+
+  cachedBenchmarkResult = benchmarkPayload;
+  lastBenchmarkTimestamp = Date.now();
+
+  return benchmarkPayload;
+}
+
+function getBenchmarkCache() {
+  return cachedBenchmarkResult;
+}
+
+function setBenchmarkCache(cacheData) {
+  cachedBenchmarkResult = cacheData;
+  lastBenchmarkTimestamp = Date.now();
+}
+
+function clearBenchmarkCache() {
+  cachedBenchmarkResult = null;
+  lastBenchmarkTimestamp = 0;
 }
 
 /**
@@ -251,15 +471,32 @@ async function generateImage(prompt, options = {}) {
       if (fb !== configuredModel) candidateModels.push(fb);
     }
   } else {
-    const discovered = await discoverImageModels(accountId, apiToken);
-    candidateModels = rankModels(discovered);
-    // Ensure default fallbacks are present
+    // 1. Check Benchmark result from 24h cache
+    let benchmarkRanked = [];
+    const now = Date.now();
+    if (cachedBenchmarkResult && (now - lastBenchmarkTimestamp < BENCHMARK_CACHE_TTL_MS)) {
+      benchmarkRanked = (cachedBenchmarkResult.ranking || []).filter(Boolean);
+    }
+
+    if (benchmarkRanked.length > 0) {
+      // 2. Select best active model & subsequent ranked models from benchmark
+      candidateModels = [...benchmarkRanked];
+    } else {
+      // If no valid benchmark cache yet, discover models and rank
+      const discovered = await discoverImageModels(accountId, apiToken);
+      candidateModels = rankModels(discovered);
+    }
+
+    // 4. Ensure Fallbacks are preserved at the end
     for (const fb of DEFAULT_FALLBACK_MODELS) {
       if (!candidateModels.includes(fb)) {
         candidateModels.push(fb);
       }
     }
   }
+
+  // 3. Apply failure cooldown so if top model fails, next in ranking is tried
+  candidateModels = applyFailureCooldown(candidateModels);
 
   const maxAttempts = parseInt(process.env.MAX_IMAGE_MODEL_ATTEMPTS, 10) || 3;
   const attemptsToMake = Math.min(maxAttempts, candidateModels.length);
@@ -349,5 +586,13 @@ module.exports = {
   discoverImageModels,
   rankModels,
   sanitizeMessage,
-  DEFAULT_FALLBACK_MODELS
+  DEFAULT_FALLBACK_MODELS,
+  BENCHMARK_TEST_PROMPT,
+  BENCHMARK_CACHE_TTL_MS,
+  calculateModelScore,
+  runBenchmark,
+  getBenchmarkCache,
+  setBenchmarkCache,
+  clearBenchmarkCache,
+  applyFailureCooldown
 };

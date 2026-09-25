@@ -2,7 +2,9 @@ const express = require('express');
 const {
   rankModels,
   DEFAULT_FALLBACK_MODELS,
-  sanitizeMessage
+  sanitizeMessage,
+  runBenchmark,
+  BENCHMARK_TEST_PROMPT
 } = require('../services/cloudflareImageService');
 
 const router = express.Router();
@@ -312,6 +314,68 @@ router.get('/image-models/test', async (req, res) => {
       cloudflare: 'error',
       status: 502,
       error: 'خطا در برقراری اتصال به سرورهای Cloudflare (Network Error).'
+    });
+  }
+});
+
+/**
+ * GET /api/cloudflare/image-models/benchmark
+ * Runs real image generation benchmark across Cloudflare Workers AI models.
+ * Tests each model with real image generation prompt:
+ * "A futuristic cyberpunk city at night, cinematic lighting, ultra realistic, detailed architecture, 8k quality"
+ * Records:
+ *  - model_id / model
+ *  - success status
+ *  - response time milliseconds
+ *  - output format
+ *  - image size (KB)
+ *  - error message if failed
+ *  - ranking score
+ * 24-hour cache prevents excessive calls.
+ * Zero token / account ID leakage.
+ */
+router.get('/image-models/benchmark', async (req, res) => {
+  const accountId = process.env.CLOUDFLARE_ACCOUNT_ID;
+  const apiToken = process.env.CLOUDFLARE_API_TOKEN;
+
+  // 1. Check credentials
+  if (!accountId || !apiToken) {
+    return res.status(400).json({
+      success: false,
+      cloudflare: 'error',
+      status: 400,
+      error: 'متغیرهای CLOUDFLARE_ACCOUNT_ID یا CLOUDFLARE_API_TOKEN در محیط سرور تنظیم نشده‌اند.'
+    });
+  }
+
+  const cleanAccountId = accountId.trim();
+  const cleanApiToken = apiToken.trim();
+  const forceRefresh = req.query.fresh === 'true' || req.query.force === 'true';
+
+  try {
+    const benchmarkResult = await runBenchmark({
+      accountId: cleanAccountId,
+      apiToken: cleanApiToken,
+      forceRefresh,
+      prompt: BENCHMARK_TEST_PROMPT
+    });
+
+    return res.status(200).json({
+      success: true,
+      cloudflare: 'connected',
+      status: 200,
+      benchmark: benchmarkResult,
+      auto_selected_model: benchmarkResult.best_model || benchmarkResult.auto_selected_model
+    });
+  } catch (err) {
+    const statusCode = err.statusCode || 500;
+    const cleanError = sanitizeMessage(err.message) || 'خطا در اجرای بنچمارک مدل‌های تصویری Cloudflare';
+
+    return res.status(statusCode).json({
+      success: false,
+      cloudflare: 'error',
+      status: statusCode,
+      error: cleanError
     });
   }
 });

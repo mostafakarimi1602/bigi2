@@ -470,7 +470,75 @@ CREATE TABLE IF NOT EXISTS messages (
 
 ---
 
-### ۵.۷. مدیریت خطاها و کدهای وضعیت HTTP
+### ۵.۷. سیستم بنچمارک و رتبه‌بندی مدل‌های تصویری (`GET /api/cloudflare/image-models/benchmark`)
+
+سیستم سنجش واقعی عملکرد و رتبه‌بندی مدل‌های Text-to-Image در Cloudflare Workers AI با کش ۲۴ ساعته:
+
+- **URL:** `/api/cloudflare/image-models/benchmark`
+- **Query Params:** `?fresh=true` (اختیاری جهت اجبار اجرای مجدد بنچمارک بدون استفاده از کش)
+- **Method:** `GET`
+- **پرامپت تست استاندارد:** `"A futuristic cyberpunk city at night, cinematic lighting, ultra realistic, detailed architecture, 8k quality"`
+- **سیستم امتیازدهی:** `score = success_score + speed_score + quality_score`
+- **نمونه پاسخ موفق (HTTP 200 OK):**
+```json
+{
+  "success": true,
+  "cloudflare": "connected",
+  "status": 200,
+  "benchmark": {
+    "prompt": "A futuristic cyberpunk city at night, cinematic lighting, ultra realistic, detailed architecture, 8k quality",
+    "timestamp": 1758789500000,
+    "cached_at": "2026-09-25T08:25:00.000Z",
+    "expires_at": "2026-09-26T08:25:00.000Z",
+    "cache_ttl_hours": 24,
+    "from_cache": false,
+    "total_tested": 3,
+    "successful_count": 2,
+    "failed_count": 1,
+    "best_model": "@cf/black-forest-labs/flux-1-schnell",
+    "auto_selected_model": "@cf/black-forest-labs/flux-1-schnell",
+    "ranking": [
+      "@cf/black-forest-labs/flux-1-schnell",
+      "@cf/bytedance/stable-diffusion-xl-lightning"
+    ],
+    "models": [
+      {
+        "model": "@cf/black-forest-labs/flux-1-schnell",
+        "model_id": "@cf/black-forest-labs/flux-1-schnell",
+        "success": true,
+        "response_time_ms": 1450,
+        "output_format": "image/png",
+        "image_size_kb": 412.5,
+        "score": 173
+      },
+      {
+        "model": "@cf/bytedance/stable-diffusion-xl-lightning",
+        "model_id": "@cf/bytedance/stable-diffusion-xl-lightning",
+        "success": true,
+        "response_time_ms": 2600,
+        "output_format": "image/png",
+        "image_size_kb": 260.0,
+        "score": 167
+      },
+      {
+        "model": "@cf/stabilityai/stable-diffusion-xl-base-1.0",
+        "model_id": "@cf/stabilityai/stable-diffusion-xl-base-1.0",
+        "success": false,
+        "response_time_ms": 1100,
+        "output_format": null,
+        "image_size_kb": 0,
+        "error": "Model capacity temporarily exceeded",
+        "score": 0
+      }
+    ]
+  },
+  "auto_selected_model": "@cf/black-forest-labs/flux-1-schnell"
+}
+```
+
+---
+
+### ۵.۸. مدیریت خطاها و کدهای وضعیت HTTP
 
 | کد وضعیت | پیام خطا | علت |
 | :--- | :--- | :--- |
