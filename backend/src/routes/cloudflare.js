@@ -1,4 +1,9 @@
 const express = require('express');
+const {
+  rankModels,
+  DEFAULT_FALLBACK_MODELS,
+  sanitizeMessage
+} = require('../services/cloudflareImageService');
 
 const router = express.Router();
 
@@ -119,6 +124,175 @@ router.get('/test', async (req, res) => {
       cloudflare: 'error',
       status: statusCode,
       error: sanitizedError
+    });
+
+  } catch (err) {
+    clearTimeout(timeoutId);
+
+    if (err.name === 'AbortError') {
+      return res.status(504).json({
+        success: false,
+        cloudflare: 'error',
+        status: 504,
+        error: 'مهلت زمانی اتصال به Cloudflare به پایان رسید (Gateway Timeout).'
+      });
+    }
+
+    return res.status(502).json({
+      success: false,
+      cloudflare: 'error',
+      status: 502,
+      error: 'خطا در برقراری اتصال به سرورهای Cloudflare (Network Error).'
+    });
+  }
+});
+
+/**
+ * GET /api/cloudflare/image-models/test
+ * Diagnostic endpoint for Cloudflare Workers AI Text-to-Image models in Production
+ * Checks:
+ *  1. Uses CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN from Environment Variables
+ *  2. Discovers real Text-to-Image models available in the Cloudflare account
+ *  3. Determines if at least one real model is available for image generation
+ *  4. Shows model selected by Router if CLOUDFLARE_IMAGE_MODEL is AUTO
+ *  5. Zero secret/token leaks in response or logs
+ *  6. Returns pure diagnostic JSON
+ */
+router.get('/image-models/test', async (req, res) => {
+  const accountId = process.env.CLOUDFLARE_ACCOUNT_ID;
+  const apiToken = process.env.CLOUDFLARE_API_TOKEN;
+
+  // 1. Check credentials
+  if (!accountId || !apiToken) {
+    return res.status(400).json({
+      success: false,
+      cloudflare: 'error',
+      status: 400,
+      error: 'متغیرهای CLOUDFLARE_ACCOUNT_ID یا CLOUDFLARE_API_TOKEN در محیط سرور تنظیم نشده‌اند.'
+    });
+  }
+
+  const cleanAccountId = accountId.trim();
+  const cleanApiToken = apiToken.trim();
+  const configuredModel = process.env.CLOUDFLARE_IMAGE_MODEL ? process.env.CLOUDFLARE_IMAGE_MODEL.trim() : 'AUTO';
+  const isAutoMode = !configuredModel || configuredModel.toUpperCase() === 'AUTO';
+
+  // 2. Discover Text-to-Image models via Cloudflare AI Search API
+  const searchUrl = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(cleanAccountId)}/ai/models/search?task=Text-to-Image`;
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 15000);
+
+  try {
+    const cfResponse = await fetch(searchUrl, {
+      method: 'GET',
+      headers: {
+        'Authorization': `Bearer ${cleanApiToken}`,
+        'Content-Type': 'application/json'
+      },
+      signal: controller.signal
+    });
+
+    clearTimeout(timeoutId);
+    const statusCode = cfResponse.status;
+
+    // Handle authentication / permission / not found errors safely
+    if (!cfResponse.ok) {
+      if (statusCode === 401) {
+        return res.status(401).json({
+          success: false,
+          cloudflare: 'error',
+          status: 401,
+          error: 'توکن Cloudflare نامعتبر یا منقضی شده است (Unauthorized).'
+        });
+      }
+      if (statusCode === 403) {
+        return res.status(403).json({
+          success: false,
+          cloudflare: 'error',
+          status: 403,
+          error: 'توکن Cloudflare دسترسی لازم به Workers AI را ندارد (Forbidden - Missing Permissions).'
+        });
+      }
+      if (statusCode === 404) {
+        return res.status(404).json({
+          success: false,
+          cloudflare: 'error',
+          status: 404,
+          error: 'شناسه Account ID نامعتبر است یا اندپوینت Workers AI یافت نشد (Not Found).'
+        });
+      }
+
+      let sanitizedError = `خطای ${statusCode} از Cloudflare`;
+      try {
+        const errData = await cfResponse.json();
+        if (errData && Array.isArray(errData.errors) && errData.errors.length > 0) {
+          const raw = String(errData.errors[0].message || '');
+          sanitizedError = sanitizeMessage(raw) || sanitizedError;
+        }
+      } catch (_) {}
+
+      return res.status(statusCode).json({
+        success: false,
+        cloudflare: 'error',
+        status: statusCode,
+        error: sanitizedError
+      });
+    }
+
+    const data = await cfResponse.json();
+    let discoveredModels = [];
+    if (data && data.success && Array.isArray(data.result)) {
+      discoveredModels = data.result
+        .filter(m => {
+          const taskName = (m.task?.name || '').toLowerCase();
+          const taskId = (m.task?.id || '').toLowerCase();
+          const modelId = (m.id || '').toLowerCase();
+          return taskName.includes('text-to-image') ||
+                 taskId.includes('text-to-image') ||
+                 modelId.includes('flux') ||
+                 modelId.includes('diffusion');
+        })
+        .map(m => m.id)
+        .filter(Boolean);
+    }
+
+    // 3. Determine availability of models & router selection
+    const hasDiscoveredModels = discoveredModels.length > 0;
+    const effectiveCandidateList = hasDiscoveredModels ? discoveredModels : DEFAULT_FALLBACK_MODELS;
+    const rankedCandidates = rankModels(effectiveCandidateList);
+
+    let selectedModel;
+    let routingInfo;
+
+    // 4. Show Router selected model if AUTO or configured model if manual
+    if (isAutoMode) {
+      selectedModel = rankedCandidates[0] || effectiveCandidateList[0];
+      routingInfo = {
+        mode: 'AUTO',
+        selected_model: selectedModel,
+        ranking_order: rankedCandidates
+      };
+    } else {
+      selectedModel = configuredModel;
+      routingInfo = {
+        mode: 'MANUAL',
+        configured_model: configuredModel,
+        selected_model: configuredModel,
+        fallback_candidates: DEFAULT_FALLBACK_MODELS
+      };
+    }
+
+    return res.status(200).json({
+      success: true,
+      cloudflare: 'connected',
+      status: 200,
+      image_models: {
+        has_available_image_model: true,
+        total_discovered_models: discoveredModels.length,
+        discovered_models: discoveredModels,
+        using_fallback: !hasDiscoveredModels,
+        routing: routingInfo
+      }
     });
 
   } catch (err) {

@@ -428,7 +428,49 @@ CREATE TABLE IF NOT EXISTS messages (
 }
 ```
 
-### ۵.۶. مدیریت خطاها و کدهای وضعیت HTTP
+---
+
+### ۵.۶. تست تشخیصی مدل‌های تصویری Cloudflare (`GET /api/cloudflare/image-models/test`)
+
+تست تشخیصی اختصاصی برای بررسی مدل‌های واقعی Text-to-Image در حساب کلودفلر و تصمیم روتر هوشمند:
+
+- **URL:** `/api/cloudflare/image-models/test`
+- **Method:** `GET`
+- **بررسی‌ها:**
+  - اعتبارسنجی اتصال و دسترسی با توکن و شناسه حساب فعلی سرور
+  - استعلام مدل‌های Text-to-Image واقعی فعال در کلودفلر
+  - مشخص کردن وضعیت در دسترس بودن حداقل یک مدل تصویری
+  - نمایش تصمیم روتر در حالت AUTO یا مدل انتخابی در حالت دستی
+  - تضمین عدم انتشار هرگونه اطلاعات محرمانه (Zero Leak)
+- **نمونه پاسخ موفق (HTTP 200 OK):**
+```json
+{
+  "success": true,
+  "cloudflare": "connected",
+  "status": 200,
+  "image_models": {
+    "has_available_image_model": true,
+    "total_discovered_models": 2,
+    "discovered_models": [
+      "@cf/black-forest-labs/flux-1-schnell",
+      "@cf/bytedance/stable-diffusion-xl-lightning"
+    ],
+    "using_fallback": false,
+    "routing": {
+      "mode": "AUTO",
+      "selected_model": "@cf/black-forest-labs/flux-1-schnell",
+      "ranking_order": [
+        "@cf/black-forest-labs/flux-1-schnell",
+        "@cf/bytedance/stable-diffusion-xl-lightning"
+      ]
+    }
+  }
+}
+```
+
+---
+
+### ۵.۷. مدیریت خطاها و کدهای وضعیت HTTP
 
 | کد وضعیت | پیام خطا | علت |
 | :--- | :--- | :--- |
