@@ -4,6 +4,8 @@ const { authenticateToken } = require('../middleware/auth');
 const { checkImageLimit, recordImageUsage } = require('../middleware/usageLimitMiddleware');
 const { cancelUsageReservation } = require('../services/usageService');
 const { analyzeImageWithGroq } = require('../services/groqService');
+const { generateImagePrompt } = require('../services/imagePromptService');
+const { generateImage } = require('../services/cloudflareImageService');
 
 const router = express.Router();
 
@@ -165,31 +167,78 @@ router.post('/analyze', authenticateToken, checkImageLimit, async (req, res) => 
 
 /**
  * POST /api/images/generate
- * Architecture ready for future Image Generation (e.g., Stable Diffusion, FLUX, or DALL-E)
+ * Generates an image using Groq prompt engineering + Cloudflare Workers AI
  */
-router.post('/generate', authenticateToken, async (req, res) => {
+router.post('/generate', authenticateToken, checkImageLimit, async (req, res) => {
+  const userId = req.user.id;
   try {
-    const { prompt, size } = req.body;
+    const { prompt, options } = req.body;
 
-    if (!prompt || prompt.trim() === '') {
+    if (!prompt || typeof prompt !== 'string' || prompt.trim() === '') {
+      if (req.usageChecked) {
+        cancelUsageReservation(userId, 'image');
+      }
       return res.status(400).json({
         success: false,
-        error: 'لطفاً پرامپت تولید تصویر را وارد کنید.'
+        error: 'لطفاً توضیحات تصویر مورد نظر خود را وارد کنید.'
       });
     }
 
-    // Architecture prepared for external provider integration
+    const trimmedPrompt = prompt.trim();
+
+    // 1. Transform user's natural prompt (Persian, English, etc.) into a professional English prompt with Groq
+    const promptResult = await generateImagePrompt(trimmedPrompt);
+
+    if (!promptResult.isImageRequest) {
+      if (req.usageChecked) {
+        cancelUsageReservation(userId, 'image');
+      }
+      return res.status(400).json({
+        success: false,
+        error: promptResult.error || 'درخواست ارسالی مربوط به تولید تصویر نمی‌باشد.'
+      });
+    }
+
+    const englishPrompt = promptResult.englishPrompt;
+
+    // 2. Generate image using Cloudflare Workers AI Smart Router
+    let imageResult;
+    try {
+      imageResult = await generateImage(englishPrompt, options);
+    } catch (cfErr) {
+      if (req.usageChecked) {
+        cancelUsageReservation(userId, 'image');
+      }
+      throw cfErr;
+    }
+
+    // 3. Record image generation usage against user's daily quota
+    const usageStats = await recordImageUsage(userId, req.isUnlimited);
+
     return res.json({
       success: true,
       action: 'generate',
-      prompt,
-      message: 'سرویس تولید تصویر در فاز بعدی پس از اتصال کلید Image Provider فعال خواهد شد.',
-      status: 'queued_or_ready'
+      prompt: trimmedPrompt,
+      revised_prompt: englishPrompt,
+      image_base64: imageResult.image_base64,
+      mime_type: imageResult.mime_type,
+      model_used: imageResult.model_used,
+      chatRemaining: usageStats ? usageStats.chatRemaining : 100,
+      chat_remaining: usageStats ? usageStats.chatRemaining : 100,
+      imageRemaining: usageStats ? usageStats.imageRemaining : 5,
+      image_remaining: usageStats ? usageStats.imageRemaining : 5,
+      usage: usageStats || null,
+      created_at: new Date().toISOString()
     });
   } catch (error) {
-    return res.status(500).json({
+    if (req.usageChecked) {
+      cancelUsageReservation(req.user && req.user.id, 'image');
+    }
+    console.error('Image generation error:', error);
+    const statusCode = error.statusCode || 500;
+    return res.status(statusCode).json({
       success: false,
-      error: 'خطا در درخواست تولید تصویر.'
+      error: error.message || 'خطا در تولید تصویر.'
     });
   }
 });

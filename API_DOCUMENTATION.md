@@ -359,7 +359,76 @@ CREATE TABLE IF NOT EXISTS messages (
 }
 ```
 
-### ۵.۴. مدیریت خطاها و کدهای وضعیت HTTP
+---
+
+### ۵.۴. اندپوینت تولید تصویر با هوش مصنوعی (`POST /api/images/generate`)
+
+این اندپوینت پایپ‌لاین تولید تصویر را طبق معماری زیر اجرا می‌کند:
+1. دریافت درخواست طبیعی کاربر به هر زبانی (مثلاً فارسی)
+2. تبدیل درخواست به پرامپت مهندسی‌شده انگلیسی با مدل Groq (`GROQ_MODEL`)
+3. ارسال پرامپت به Cloudflare Workers AI با استفاده از Smart Router و انتخاب هوشمند مدل یا حالت خودکار (`CLOUDFLARE_IMAGE_MODEL=AUTO`)
+4. استخراج تصویر در قالب استاندارد Base64 و کسر از سهمیه کاربر
+
+- **URL:** `/api/images/generate`
+- **Method:** `POST`
+- **Headers:**
+  - `Content-Type: application/json`
+  - `Authorization: Bearer <YOUR_JWT_TOKEN>`
+
+**ساختار درخواست (Request Body):**
+```json
+{
+  "prompt": "یه گربه سفید روی پشت بوم تهران موقع غروب بساز",
+  "options": {
+    "width": 1024,
+    "height": 1024
+  }
+}
+```
+
+**ساختار پاسخ موفق (HTTP 200 OK):**
+```json
+{
+  "success": true,
+  "action": "generate",
+  "prompt": "یه گربه سفید روی پشت بوم تهران موقع غروب بساز",
+  "revised_prompt": "A highly realistic white cat sitting on a rooftop in Tehran at sunset, warm golden-hour lighting, detailed fur, realistic urban environment, cinematic composition, natural shadows, photorealistic style, high detail.",
+  "image_base64": "<BASE64_IMAGE_DATA>",
+  "mime_type": "image/png",
+  "model_used": "@cf/black-forest-labs/flux-1-schnell",
+  "chatRemaining": 100,
+  "chat_remaining": 100,
+  "imageRemaining": 5,
+  "image_remaining": 5,
+  "usage": {
+    "plan": "FREE",
+    "imageUsed": 1,
+    "imageRemaining": 5,
+    "imageLimit": 6
+  },
+  "created_at": "2026-09-25T07:40:00.000Z"
+}
+```
+
+---
+
+### ۵.۵. تست اتصال به Cloudflare Workers AI (`GET /api/cloudflare/test`)
+
+تست اتصال امن Backend به سرویس Workers AI کلودفلر بدون نشت توکن یا Account ID:
+
+- **URL:** `/api/cloudflare/test`
+- **Method:** `GET`
+- **پاسخ موفق:**
+```json
+{
+  "success": true,
+  "cloudflare": "connected",
+  "workers_ai": "available",
+  "status": 200
+}
+```
+
+### ۵.۶. مدیریت خطاها و کدهای وضعیت HTTP
 
 | کد وضعیت | پیام خطا | علت |
 | :--- | :--- | :--- |
