@@ -538,7 +538,26 @@ CREATE TABLE IF NOT EXISTS messages (
 
 ---
 
-### ۵.۸. مدیریت خطاها و کدهای وضعیت HTTP
+### ۵.۸. تست تولید واقعی تصویر توسط روتر هوشمند (`GET /api/cloudflare/image-generate/test`)
+
+اندپوینت تست سبک جهت اعتبارسنجی عملیات تولید تصویر با پرامپت ثابت و گزارش وضعیت:
+
+- **URL:** `/api/cloudflare/image-generate/test`
+- **Method:** `GET`
+- **پرامپت:** `"A cute futuristic robot mascot for BIGI GPT app"`
+- **پاسخ موفق (HTTP 200 OK):**
+```json
+{
+  "success": true,
+  "model_used": "@cf/black-forest-labs/flux-1-schnell",
+  "response_time": 2350,
+  "image_received": true
+}
+```
+
+---
+
+### ۵.۹. مدیریت خطاها و کدهای وضعیت HTTP
 
 | کد وضعیت | پیام خطا | علت |
 | :--- | :--- | :--- |

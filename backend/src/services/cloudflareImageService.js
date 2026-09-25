@@ -11,19 +11,17 @@
 const DEFAULT_FALLBACK_MODELS = [
   '@cf/black-forest-labs/flux-1-schnell',
   '@cf/bytedance/stable-diffusion-xl-lightning',
-  '@cf/stabilityai/stable-diffusion-xl-base-1.0',
-  '@cf/runwayml/stable-diffusion-v1-5'
+  '@cf/stabilityai/stable-diffusion-xl-base-1.0'
 ];
 
-// Ranking preferences for known models (higher number = higher priority)
+// Permanent ranking priority (highest to lowest)
+// 1. flux-1-schnell
+// 2. stable-diffusion-xl-lightning
+// 3. stable-diffusion-xl-base-1.0
 const MODEL_PRIORITY_SCORES = {
   '@cf/black-forest-labs/flux-1-schnell': 100,
-  '@cf/black-forest-labs/flux-2-dev': 95,
-  '@cf/black-forest-labs/flux-2-klein-4b': 92,
-  '@cf/black-forest-labs/flux-2-klein-9b': 90,
-  '@cf/bytedance/stable-diffusion-xl-lightning': 85,
-  '@cf/stabilityai/stable-diffusion-xl-base-1.0': 80,
-  '@cf/runwayml/stable-diffusion-v1-5': 70
+  '@cf/bytedance/stable-diffusion-xl-lightning': 90,
+  '@cf/stabilityai/stable-diffusion-xl-base-1.0': 80
 };
 
 // In-memory cache for discovered models and error cooldowns
@@ -101,14 +99,30 @@ async function discoverImageModels(accountId, apiToken) {
       if (data && data.success && Array.isArray(data.result)) {
         const models = data.result
           .filter(m => {
-            const taskName = m.task?.name || '';
-            const taskId = m.task?.id || '';
-            return taskName.toLowerCase().includes('text-to-image') ||
-                   taskId.toLowerCase().includes('text-to-image') ||
-                   (m.id && (m.id.includes('flux') || m.id.includes('diffusion')));
+            const taskName = (m.task?.name || '').toLowerCase();
+            const taskId = (m.task?.id || '').toLowerCase();
+            const name = (m.name || '').toLowerCase();
+            const id = (m.id || '').toLowerCase();
+            return taskName.includes('text-to-image') ||
+                   taskId.includes('text-to-image') ||
+                   name.includes('flux') ||
+                   name.includes('diffusion') ||
+                   id.includes('flux') ||
+                   id.includes('diffusion');
           })
-          .map(m => m.id)
-          .filter(Boolean);
+          .map(m => {
+            // Prefer name if it starts with @cf/, else id if it starts with @cf/
+            if (typeof m.name === 'string' && m.name.startsWith('@cf/')) return m.name;
+            if (typeof m.id === 'string' && m.id.startsWith('@cf/')) return m.id;
+            return null;
+          })
+          .filter(Boolean)
+          .filter(modelId => {
+            // Must strictly start with @cf/ and must not be models known to have 'No route for that URI'
+            return modelId.startsWith('@cf/') &&
+                   !modelId.includes('stable-diffusion-v1-5') &&
+                   !modelId.includes('runwayml');
+          });
 
         if (models.length > 0) {
           cachedDiscoveredModels = models;
@@ -335,8 +349,9 @@ async function runBenchmark({ accountId, apiToken, forceRefresh = false, prompt 
     failed_count: failedModels.length,
     best_model: bestModel,
     auto_selected_model: bestModel,
+    active_models: activeRankedModelIds,
     ranking: activeRankedModelIds.length > 0 ? activeRankedModelIds : DEFAULT_FALLBACK_MODELS,
-    models: rankedResults
+    models: successfulModels
   };
 
   cachedBenchmarkResult = benchmarkPayload;
@@ -357,6 +372,7 @@ function setBenchmarkCache(cacheData) {
 function clearBenchmarkCache() {
   cachedBenchmarkResult = null;
   lastBenchmarkTimestamp = 0;
+  modelFailureTimestamps.clear();
 }
 
 /**
@@ -479,15 +495,17 @@ async function generateImage(prompt, options = {}) {
     }
 
     if (benchmarkRanked.length > 0) {
-      // 2. Select best active model & subsequent ranked models from benchmark
+      // 2. Select best active model & subsequent ranked models from real benchmark (overrides permanent ranking)
       candidateModels = [...benchmarkRanked];
     } else {
-      // If no valid benchmark cache yet, discover models and rank
-      const discovered = await discoverImageModels(accountId, apiToken);
-      candidateModels = rankModels(discovered);
+      // Permanent ranking priority when no benchmark cache yet:
+      // 1. flux-1-schnell
+      // 2. stable-diffusion-xl-lightning
+      // 3. stable-diffusion-xl-base-1.0
+      candidateModels = [...DEFAULT_FALLBACK_MODELS];
     }
 
-    // 4. Ensure Fallbacks are preserved at the end
+    // 4. Ensure permanent fallback chain is guaranteed: flux -> lightning -> sdxl base
     for (const fb of DEFAULT_FALLBACK_MODELS) {
       if (!candidateModels.includes(fb)) {
         candidateModels.push(fb);

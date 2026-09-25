@@ -4,7 +4,8 @@ const {
   DEFAULT_FALLBACK_MODELS,
   sanitizeMessage,
   runBenchmark,
-  BENCHMARK_TEST_PROMPT
+  BENCHMARK_TEST_PROMPT,
+  generateImage
 } = require('../services/cloudflareImageService');
 
 const router = express.Router();
@@ -248,14 +249,22 @@ router.get('/image-models/test', async (req, res) => {
         .filter(m => {
           const taskName = (m.task?.name || '').toLowerCase();
           const taskId = (m.task?.id || '').toLowerCase();
-          const modelId = (m.id || '').toLowerCase();
+          const name = (m.name || '').toLowerCase();
+          const id = (m.id || '').toLowerCase();
           return taskName.includes('text-to-image') ||
                  taskId.includes('text-to-image') ||
-                 modelId.includes('flux') ||
-                 modelId.includes('diffusion');
+                 name.includes('flux') ||
+                 name.includes('diffusion') ||
+                 id.includes('flux') ||
+                 id.includes('diffusion');
         })
-        .map(m => m.id)
-        .filter(Boolean);
+        .map(m => {
+          if (typeof m.name === 'string' && m.name.startsWith('@cf/')) return m.name;
+          if (typeof m.id === 'string' && m.id.startsWith('@cf/')) return m.id;
+          return null;
+        })
+        .filter(Boolean)
+        .filter(modelId => modelId.startsWith('@cf/') && !modelId.includes('stable-diffusion-v1-5') && !modelId.includes('runwayml'));
     }
 
     // 3. Determine availability of models & router selection
@@ -375,6 +384,61 @@ router.get('/image-models/benchmark', async (req, res) => {
       success: false,
       cloudflare: 'error',
       status: statusCode,
+      error: cleanError
+    });
+  }
+});
+
+/**
+ * GET /api/cloudflare/image-generate/test
+ * Real generation test endpoint using AUTO router
+ * Generates image for:
+ * "A cute futuristic robot mascot for BIGI GPT app"
+ * Returns only:
+ *  - success
+ *  - model_used
+ *  - response_time (ms)
+ *  - image_received (boolean)
+ * Zero credentials leaked.
+ */
+router.get('/image-generate/test', async (req, res) => {
+  const accountId = process.env.CLOUDFLARE_ACCOUNT_ID;
+  const apiToken = process.env.CLOUDFLARE_API_TOKEN;
+
+  if (!accountId || !apiToken) {
+    return res.status(400).json({
+      success: false,
+      model_used: null,
+      response_time: 0,
+      image_received: false,
+      error: 'متغیرهای CLOUDFLARE_ACCOUNT_ID یا CLOUDFLARE_API_TOKEN در محیط سرور تنظیم نشده‌اند.'
+    });
+  }
+
+  const prompt = 'A cute futuristic robot mascot for BIGI GPT app';
+  const startTime = Date.now();
+
+  try {
+    const result = await generateImage(prompt);
+    const responseTime = Date.now() - startTime;
+    const hasImage = Boolean(result && result.image_base64 && result.image_base64.length > 50);
+
+    return res.status(200).json({
+      success: true,
+      model_used: result.model_used,
+      response_time: responseTime,
+      image_received: hasImage
+    });
+  } catch (err) {
+    const responseTime = Date.now() - startTime;
+    const statusCode = err.statusCode || 500;
+    const cleanError = sanitizeMessage(err.message) || 'خطا در تولید تصویر تستی';
+
+    return res.status(statusCode).json({
+      success: false,
+      model_used: null,
+      response_time: responseTime,
+      image_received: false,
       error: cleanError
     });
   }

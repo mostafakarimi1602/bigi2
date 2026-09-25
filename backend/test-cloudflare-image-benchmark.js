@@ -249,9 +249,8 @@ async function runBenchmarkTestSuite() {
     assert(fluxResult?.image_size_kb > 300, `Flux image size recorded: ${fluxResult?.image_size_kb} KB`);
     assert(typeof fluxResult?.response_time_ms === 'number', `Flux response time recorded: ${fluxResult?.response_time_ms} ms`);
 
-    assert(failedModelResult?.success === false, 'Failed model reported success=false');
-    assert(failedModelResult?.score === 0, 'Failed model score is 0');
-    assert(typeof failedModelResult?.error === 'string', 'Failed model error message captured');
+    assert(!failedModelResult, 'Failed model was completely removed from saved models list');
+    assert(benchmarkResults.models.every(m => m.success === true), 'Only models with success=true are saved in Benchmark');
 
     // Verify ranking order: best model is flux-1-schnell
     assert(benchmarkResults.best_model === '@cf/black-forest-labs/flux-1-schnell', 'FLUX 1 Schnell ranked #1');
@@ -342,6 +341,50 @@ async function runBenchmarkTestSuite() {
     assert(!fullRes4Str.includes(dummyAccId), 'Benchmark response has zero Account ID leakage');
     assert(!fullRes4Str.includes(dummyToken), 'Benchmark response has zero Token leakage');
     assert(!fullRes4Str.toLowerCase().includes('bearer'), 'No Authorization Bearer header leaked');
+
+    // -------------------------------------------------------------
+    // Test 9: Real Generation Test Endpoint (GET /api/cloudflare/image-generate/test)
+    // -------------------------------------------------------------
+    console.log('\n--- Test 9: اندپوینت تست تولید واقعی تصویر (/image-generate/test) ---');
+    clearBenchmarkCache();
+    let realTestGenCalled = false;
+    global.fetch = async (reqUrl, options = {}) => {
+      const match = reqUrl.match(/\/ai\/run\/(.+)$/);
+      if (match) {
+        realTestGenCalled = true;
+        const body = options.body ? JSON.parse(options.body) : {};
+        assert(body.prompt === 'A cute futuristic robot mascot for BIGI GPT app', 'Test prompt passed correctly to model');
+        return {
+          ok: true,
+          status: 200,
+          headers: new Map([['content-type', 'image/png']]),
+          arrayBuffer: async () => mockImagePngBuffer
+        };
+      }
+      return { ok: false, status: 404 };
+    };
+
+    const genTestUrl = `http://localhost:${port}/api/cloudflare/image-generate/test`;
+    const genTestRes = await new Promise((resolve, reject) => {
+      http.get(genTestUrl, (res) => {
+        let body = '';
+        res.on('data', chunk => body += chunk);
+        res.on('end', () => {
+          try {
+            resolve({ status: res.statusCode, data: JSON.parse(body) });
+          } catch (e) {
+            resolve({ status: res.statusCode, raw: body });
+          }
+        });
+      }).on('error', reject);
+    });
+
+    assert(genTestRes.status === 200, 'GET /image-generate/test returns 200 OK');
+    assert(genTestRes.data?.success === true, 'success is true');
+    assert(genTestRes.data?.image_received === true, 'image_received is true');
+    assert(genTestRes.data?.model_used === '@cf/black-forest-labs/flux-1-schnell', 'model_used is flux-1-schnell');
+    assert(typeof genTestRes.data?.response_time === 'number', 'response_time is a number');
+    assert(realTestGenCalled, 'Workers AI inference was executed');
 
     console.log(`\n📋 Test Results: ${passed} passed, ${failed} failed`);
     if (failed > 0) {
