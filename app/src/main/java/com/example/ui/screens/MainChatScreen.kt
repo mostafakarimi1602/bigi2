@@ -5,6 +5,9 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.net.Uri
 import android.widget.Toast
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.util.Base64
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -41,6 +44,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -52,6 +56,7 @@ import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddComment
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
@@ -154,6 +159,7 @@ fun MainChatScreen(
     onImageSelected: (Uri?) -> Unit,
     onRemoveImage: () -> Unit,
     onSendMessage: () -> Unit,
+    onGenerateImage: () -> Unit = {},
     onNewChat: () -> Unit,
     onOpenSubscription: () -> Unit = {},
     onLogout: () -> Unit,
@@ -183,6 +189,7 @@ fun MainChatScreen(
     val isImageQuotaExhausted = !isPaid && imageRemaining <= 0
 
     val quotaExhaustedMessage = "سهمیه شما تمام شده است لطفا به Pro ارتقا دهید."
+    val imageQuotaExhaustedMessage = "سهمیه تصویر شما تمام شده است لطفا به Pro ارتقا دهید."
     var quotaTimerJob by remember { mutableStateOf<Job?>(null) }
     var quotaUpgradeNavigationPending by remember { mutableStateOf(false) }
 
@@ -190,6 +197,22 @@ fun MainChatScreen(
         if (!quotaUpgradeNavigationPending) {
             quotaUpgradeNavigationPending = true
             Toast.makeText(context, quotaExhaustedMessage, Toast.LENGTH_SHORT).show()
+            quotaTimerJob?.cancel()
+            quotaTimerJob = scope.launch {
+                try {
+                    delay(3000L)
+                    onOpenSubscription()
+                } finally {
+                    quotaUpgradeNavigationPending = false
+                }
+            }
+        }
+    }
+
+    val handleImageQuotaExhaustion: () -> Unit = {
+        if (!quotaUpgradeNavigationPending) {
+            quotaUpgradeNavigationPending = true
+            Toast.makeText(context, imageQuotaExhaustedMessage, Toast.LENGTH_SHORT).show()
             quotaTimerJob?.cancel()
             quotaTimerJob = scope.launch {
                 try {
@@ -796,7 +819,7 @@ fun MainChatScreen(
                                     .padding(horizontal = 10.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                // Attach Image Button
+                                // Attach Image Button (Gallery / Vision)
                                 IconButton(
                                     onClick = {
                                         if (isImageQuotaExhausted) {
@@ -809,7 +832,7 @@ fun MainChatScreen(
                                     },
                                     enabled = !isSending,
                                     modifier = Modifier
-                                        .size(44.dp)
+                                        .size(40.dp)
                                         .testTag("attach_image_button")
                                 ) {
                                     Icon(
@@ -820,7 +843,38 @@ fun MainChatScreen(
                                             attachedImageUri != null -> CyberCyan
                                             else -> Color.Gray
                                         },
-                                        modifier = Modifier.size(26.dp)
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                }
+
+                                // Generate AI Image Button
+                                IconButton(
+                                    onClick = {
+                                        if (isSending) return@IconButton
+                                        if (isImageQuotaExhausted) {
+                                            handleImageQuotaExhaustion()
+                                            return@IconButton
+                                        }
+                                        if (inputText.isBlank()) {
+                                            Toast.makeText(context, "لطفاً توضیحات تصویر مورد نظر خود را بنویسید (مثال: یک گربه فضانورد)", Toast.LENGTH_SHORT).show()
+                                        } else {
+                                            onGenerateImage()
+                                        }
+                                    },
+                                    enabled = !isSending,
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .testTag("generate_image_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.AutoAwesome,
+                                        contentDescription = if (isImageQuotaExhausted) imageQuotaExhaustedMessage else "تولید تصویر با هوش مصنوعی",
+                                        tint = when {
+                                            isImageQuotaExhausted -> Color(0xFF64748B)
+                                            inputText.isNotBlank() -> Color(0xFFFACC15)
+                                            else -> CyberCyan.copy(alpha = 0.85f)
+                                        },
+                                        modifier = Modifier.size(23.dp)
                                     )
                                 }
 
@@ -1219,10 +1273,10 @@ fun ChatEmptyState(
 
         // Suggestion Chips
         val suggestions = listOf(
+            "یک گربه فضانورد بساز",
             "یک متن برای من بنویس",
             "این موضوع را توضیح بده",
-            "در برنامه‌نویسی کمکم کن",
-            "یک ایده برای شروع کسب‌وکار بده"
+            "در برنامه‌نویسی کمکم کن"
         )
 
         Column(
@@ -1329,6 +1383,77 @@ fun ChatMessageItem(
                         contentScale = ContentScale.Crop
                     )
                     Spacer(modifier = Modifier.height(8.dp))
+                }
+
+                // AI Generated image display
+                val generatedBitmap = remember(message.generatedImageBase64, message.imageUrl) {
+                    val b64 = message.generatedImageBase64 ?: if (message.imageUrl?.startsWith("data:") == true) message.imageUrl else null
+                    if (b64 != null) decodeBase64ToBitmap(b64) else null
+                }
+
+                if (generatedBitmap != null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .border(1.2.dp, CyberCyan.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
+                    ) {
+                        AsyncImage(
+                            model = generatedBitmap,
+                            contentDescription = "Generated Image",
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 180.dp, max = 320.dp),
+                            contentScale = ContentScale.Fit
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                } else if (!message.imageUrl.isNullOrBlank() && !message.imageUrl.startsWith("data:")) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .border(1.2.dp, CyberCyan.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
+                    ) {
+                        AsyncImage(
+                            model = message.imageUrl,
+                            contentDescription = "Generated Image",
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 180.dp, max = 320.dp),
+                            contentScale = ContentScale.Fit
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                }
+
+                // Model badge if available on AI message
+                if (!isUser && !message.modelBadge.isNullOrBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = CyberCyan.copy(alpha = 0.12f),
+                        border = BorderStroke(0.8.dp, CyberCyan.copy(alpha = 0.35f)),
+                        modifier = Modifier.padding(bottom = 6.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.AutoAwesome,
+                                contentDescription = null,
+                                tint = CyberCyan,
+                                modifier = Modifier.size(11.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = message.modelBadge.substringAfterLast("/"),
+                                fontSize = 10.5.sp,
+                                color = CyberCyan,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
                 }
 
                 // Render Message with Markdown and Code Block support
@@ -1540,3 +1665,14 @@ fun AiTypingIndicator(
         }
     }
 }
+
+fun decodeBase64ToBitmap(base64Str: String): Bitmap? {
+    return try {
+        val clean = if (base64Str.contains(",")) base64Str.substringAfter(",") else base64Str
+        val decodedBytes = Base64.decode(clean.trim(), Base64.DEFAULT)
+        BitmapFactory.decodeByteArray(decodedBytes, 0, decodedBytes.size)
+    } catch (_: Exception) {
+        null
+    }
+}
+

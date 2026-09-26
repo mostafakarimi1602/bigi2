@@ -93,6 +93,40 @@ data class AnalyzeImageResponse(
         get() = imageRemaining ?: imageRemainingSnake
 }
 
+@JsonClass(generateAdapter = true)
+data class GenerateImageRequest(
+    @Json(name = "prompt") val prompt: String,
+    @Json(name = "conversation_id") val conversationId: Int? = null,
+    @Json(name = "chat_id") val chatId: Int? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class GenerateImageResponse(
+    @Json(name = "success") val success: Boolean,
+    @Json(name = "image_base64") val imageBase64: String? = null,
+    @Json(name = "mime_type") val mimeType: String? = "image/jpeg",
+    @Json(name = "model_used") val modelUsed: String? = null,
+    @Json(name = "prompt") val prompt: String? = null,
+    @Json(name = "revised_prompt") val revisedPrompt: String? = null,
+    @Json(name = "image_saved") val imageSaved: Boolean? = null,
+    @Json(name = "conversation_id") val conversationId: Int? = null,
+    @Json(name = "chat_id") val chatId: Int? = null,
+    @Json(name = "chatRemaining") val chatRemaining: Int? = null,
+    @Json(name = "chat_remaining") val chatRemainingSnake: Int? = null,
+    @Json(name = "imageRemaining") val imageRemaining: Int? = null,
+    @Json(name = "image_remaining") val imageRemainingSnake: Int? = null,
+    @Json(name = "error") val error: String? = null
+) {
+    val effectiveId: Int?
+        get() = conversationId ?: chatId
+
+    val effectiveChatRemaining: Int?
+        get() = chatRemaining ?: chatRemainingSnake
+
+    val effectiveImageRemaining: Int?
+        get() = imageRemaining ?: imageRemainingSnake
+}
+
 enum class MessageSender {
     USER,
     AI,
@@ -104,6 +138,8 @@ data class UiChatMessage(
     val sender: MessageSender,
     val text: String,
     val localImageUri: Uri? = null,
+    val generatedImageBase64: String? = null,
+    val imageUrl: String? = null,
     val timestamp: Long = System.currentTimeMillis(),
     val isSending: Boolean = false,
     val isError: Boolean = false,

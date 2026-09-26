@@ -451,6 +451,128 @@ class ChatRepository(
         }
     }
 
+    suspend fun generateImage(
+        prompt: String,
+        conversationId: Int? = null
+    ): Result<GenerateImageResponse> = withContext(Dispatchers.IO) {
+        try {
+            val beforeChatRemaining = authPreferences.getChatRemaining()
+            val beforeImageRemaining = authPreferences.getImageRemaining()
+
+            val cleanPrompt = prompt.trim()
+            val convTitle = cleanPrompt.take(36).ifBlank { "تولید تصویر" }
+
+            var effConvId = conversationId
+            if (effConvId == null || effConvId <= 0) {
+                val createRes = createConversation(convTitle)
+                if (createRes.isSuccess) {
+                    effConvId = createRes.getOrNull()?.effectiveId
+                }
+            }
+            if (effConvId == null || effConvId <= 0) {
+                effConvId = (System.currentTimeMillis() % 1000000).toInt()
+            }
+
+            val request = GenerateImageRequest(
+                prompt = cleanPrompt,
+                conversationId = effConvId,
+                chatId = effConvId
+            )
+
+            val response = apiClient.getApiService().generateImage(request)
+            if (response.isSuccessful && response.body() != null) {
+                val body = response.body()!!
+                if (body.success && !body.imageBase64.isNullOrBlank()) {
+                    val serverChat = body.effectiveChatRemaining ?: beforeChatRemaining
+                    val serverImage = body.effectiveImageRemaining ?: (beforeImageRemaining - 1).coerceAtLeast(0)
+
+                    updateUsageState(serverChat, serverImage)
+
+                    val nowStr = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
+                    val returnedConvId = body.effectiveId ?: effConvId
+                    val dataUrl = "data:${body.mimeType ?: "image/jpeg"};base64,${body.imageBase64}"
+
+                    try {
+                        if (effConvId != null && returnedConvId != effConvId) {
+                            chatDao.deleteConversation(effConvId)
+                            chatDao.deleteMessagesForConversation(effConvId)
+                        }
+                        chatDao.insertConversation(
+                            LocalConversationEntity(
+                                id = returnedConvId,
+                                title = convTitle,
+                                createdAt = nowStr,
+                                updatedAt = nowStr
+                            )
+                        )
+                        chatDao.insertMessage(
+                            LocalMessageEntity(
+                                conversationId = returnedConvId,
+                                sender = "user",
+                                content = cleanPrompt,
+                                imageUrl = null,
+                                createdAt = nowStr
+                            )
+                        )
+                        chatDao.insertMessage(
+                            LocalMessageEntity(
+                                conversationId = returnedConvId,
+                                sender = "assistant",
+                                content = cleanPrompt,
+                                imageUrl = dataUrl,
+                                createdAt = nowStr
+                            )
+                        )
+                        if (BuildConfig.DEBUG) {
+                            Log.d("BIGI_GPT_DIAG", "GENERATED_IMAGE_SAVED=$returnedConvId")
+                        }
+                    } catch (dbErr: Exception) {
+                        Log.w("BIGI_GPT_REPO", "Could not cache generated image message to Room: ${dbErr.message}")
+                    }
+
+                    Result.success(
+                        body.copy(
+                            conversationId = returnedConvId,
+                            chatId = returnedConvId,
+                            chatRemaining = serverChat,
+                            imageRemaining = serverImage
+                        )
+                    )
+                } else {
+                    Result.failure(Exception(body.error ?: "خطا در تولید تصویر."))
+                }
+            } else {
+                if (response.code() == 401 || response.code() == 403) {
+                    authPreferences.clearSession()
+                }
+                val rawErr = response.errorBody()?.string()
+                val (errorMsg, errorCode) = parseErrorDetails(rawErr)
+
+                if (response.code() == 429 || errorCode == "IMAGE_LIMIT_REACHED") {
+                    updateUsageState(
+                        chatRemaining = _subscriptionStatusFlow.value?.effectiveChatRemaining ?: 100,
+                        imageRemaining = 0
+                    )
+                    return@withContext Result.failure(Exception(errorMsg ?: "سهمیه تصویر شما تمام شده است لطفا به Pro ارتقا دهید."))
+                }
+
+                val fallbackMsg = when (response.code()) {
+                    400 -> "درخواست تولید تصویر نامعتبر است."
+                    401 -> "نشست کاربری شما منقضی شده است. لطفاً مجدداً وارد حساب خود شوید."
+                    403 -> "دسترسی غیرمجاز است."
+                    429 -> "سهمیه تصویر شما تمام شده است لطفا به Pro ارتقا دهید."
+                    500 -> "خطای سرور در ارتباط با سرویس تولید تصویر."
+                    502, 503 -> "سرویس تولید تصویر هوش مصنوعی موقتاً در دسترس نیست. لطفاً مجدداً تلاش کنید."
+                    504 -> "زمان انتظار برای تولید تصویر به پایان رسید (Timeout)."
+                    else -> "خطای سرور در تولید تصویر (${response.code()})"
+                }
+                Result.failure(Exception(errorMsg ?: fallbackMsg))
+            }
+        } catch (e: Exception) {
+            Result.failure(Exception(resolveNetworkError(e)))
+        }
+    }
+
     private fun encodeUriToBase64(uri: Uri): Pair<String, String> {
         var inputStream: InputStream? = null
         try {

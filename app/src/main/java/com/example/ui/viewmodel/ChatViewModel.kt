@@ -91,12 +91,17 @@ class ChatViewModel(
             chatRepository.getConversationMessages(targetId).onSuccess { pair ->
                 val fetchedMessages = pair.second.map { m ->
                     val isUser = m.effectiveSender.lowercase() == "user"
+                    val imgUrl = m.imageUrl
+                    val base64 = if (imgUrl != null && imgUrl.startsWith("data:")) imgUrl.substringAfter("base64,") else null
+                    val uri = if (imgUrl != null && !imgUrl.startsWith("data:")) try { Uri.parse(imgUrl) } catch (_: Exception) { null } else null
                     UiChatMessage(
                         id = (m.id ?: java.util.UUID.randomUUID().hashCode()).toString(),
                         sender = if (isUser) MessageSender.USER else MessageSender.AI,
                         text = m.effectiveContent,
-                        localImageUri = null,
-                        modelBadge = if (!isUser) "Groq AI" else null
+                        localImageUri = uri,
+                        generatedImageBase64 = base64,
+                        imageUrl = imgUrl,
+                        modelBadge = if (!isUser) "BIGI AI" else null
                     )
                 }
                 _uiState.update {
@@ -202,12 +207,112 @@ class ChatViewModel(
         }
     }
 
+    fun generateImage(customPrompt: String? = null) {
+        val promptText = (customPrompt ?: _uiState.value.inputText).trim()
+        if (promptText.isEmpty()) return
+        if (_uiState.value.isSending) return
+
+        // Pre-check quota on client side
+        val currentStatus = _uiState.value.subscriptionStatus
+        val isPaid = (currentStatus?.plan != null && !currentStatus.plan.equals("FREE", ignoreCase = true)) || (currentStatus?.isPremium == true)
+        val imgRem = currentStatus?.effectiveImageRemaining ?: 6
+
+        if (!isPaid && imgRem <= 0) {
+            _uiState.update { it.copy(errorMessage = "سهمیه تصویر شما تمام شده است لطفا به Pro ارتقا دهید.") }
+            return
+        }
+
+        val convIdToSend = _uiState.value.activeConversationId
+        val userMessage = UiChatMessage(
+            sender = MessageSender.USER,
+            text = "🎨 ساخت تصویر: $promptText",
+            isSending = false
+        )
+
+        _uiState.update {
+            it.copy(
+                messages = it.messages + userMessage,
+                inputText = "",
+                attachedImageUri = null,
+                isSending = true,
+                errorMessage = null
+            )
+        }
+
+        viewModelScope.launch {
+            val result = chatRepository.generateImage(
+                prompt = promptText,
+                conversationId = convIdToSend
+            )
+
+            result.onSuccess { response ->
+                val modelUsed = response.modelUsed ?: "Workers AI"
+                val aiMessage = UiChatMessage(
+                    sender = MessageSender.AI,
+                    text = "تصویر با موفقیت تولید شد ✨\n\nمدل: $modelUsed",
+                    generatedImageBase64 = response.imageBase64,
+                    imageUrl = "data:${response.mimeType ?: "image/jpeg"};base64,${response.imageBase64}",
+                    modelBadge = modelUsed
+                )
+
+                val effectiveId = response.effectiveId ?: convIdToSend
+                val cRem = response.effectiveChatRemaining ?: chatRepository.authPreferences.getChatRemaining()
+                val iRem = response.effectiveImageRemaining ?: chatRepository.authPreferences.getImageRemaining()
+
+                _uiState.update { current ->
+                    val updatedSub = current.subscriptionStatus?.copy(
+                        chatRemaining = cRem,
+                        imageRemaining = iRem
+                    ) ?: com.example.data.model.SubscriptionStatusResponse(
+                        plan = "FREE",
+                        chatRemaining = cRem,
+                        imageRemaining = iRem
+                    )
+                    current.copy(
+                        messages = current.messages + aiMessage,
+                        isSending = false,
+                        activeConversationId = effectiveId ?: current.activeConversationId,
+                        subscriptionStatus = updatedSub
+                    )
+                }
+                loadConversations()
+            }.onFailure { error ->
+                val isExpired = !chatRepository.isLoggedIn() ||
+                        error.message?.contains("نشست") == true ||
+                        error.message?.contains("منقضی") == true
+
+                _uiState.update {
+                    it.copy(
+                        isSending = false,
+                        errorMessage = error.message ?: "خطا در تولید تصویر.",
+                        isSessionExpired = isExpired
+                    )
+                }
+            }
+        }
+    }
+
+    private fun isExplicitImagePrompt(text: String): Boolean {
+        val t = text.trim()
+        val lower = t.lowercase()
+        return t.endsWith("بساز") || t.endsWith("بکش") || t.endsWith("طراحی کن") ||
+               t.startsWith("تصویر ") || t.startsWith("عکس ") || t.startsWith("نقاشی ") ||
+               lower.startsWith("draw ") || lower.startsWith("generate image") || lower.startsWith("paint ") ||
+               t.contains("تصویر بساز") || t.contains("عکس بساز")
+    }
+
     fun sendMessage() {
         val text = _uiState.value.inputText.trim()
         val imageUri = _uiState.value.attachedImageUri
 
         if (text.isEmpty() && imageUri == null) return
         if (_uiState.value.isSending) return // Prevent concurrent/duplicate sending
+
+        // If user typed an explicit image generation command with no attached image, route to generateImage
+        if (imageUri == null && isExplicitImagePrompt(text)) {
+            generateImage(text)
+            return
+        }
 
         // Pre-check quota on client side
         val currentStatus = _uiState.value.subscriptionStatus

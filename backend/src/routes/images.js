@@ -172,7 +172,7 @@ router.post('/analyze', authenticateToken, checkImageLimit, async (req, res) => 
 router.post('/generate', authenticateToken, checkImageLimit, async (req, res) => {
   const userId = req.user.id;
   try {
-    const { prompt, options } = req.body;
+    const { prompt, options, conversation_id, chat_id } = req.body;
 
     if (!prompt || typeof prompt !== 'string' || prompt.trim() === '') {
       if (req.usageChecked) {
@@ -186,8 +186,38 @@ router.post('/generate', authenticateToken, checkImageLimit, async (req, res) =>
 
     const trimmedPrompt = prompt.trim();
 
-    // 1. Transform user's natural prompt (Persian, English, etc.) into a professional English prompt with Groq
-    const promptResult = await generateImagePrompt(trimmedPrompt);
+    // 1. Resolve or auto-create conversation so history includes this generation
+    const rawConvId = conversation_id || chat_id;
+    let effectiveConvId = rawConvId ? Number(rawConvId) : null;
+    try {
+      if (effectiveConvId) {
+        await db.touchConversation(effectiveConvId);
+      } else {
+        const title = trimmedPrompt.slice(0, 36) || 'تولید تصویر';
+        const newConv = await db.createConversation(userId, title);
+        if (newConv) effectiveConvId = newConv.id;
+      }
+    } catch (cErr) {
+      console.warn('Could not ensure conversation for generate route:', cErr.message);
+    }
+
+    // 2. Save user prompt message to database
+    try {
+      await db.saveMessage({
+        conversation_id: effectiveConvId,
+        chat_id: effectiveConvId,
+        user_id: userId,
+        sender: 'user',
+        role: 'user',
+        content: trimmedPrompt,
+        image_url: null
+      });
+    } catch (dbErr) {
+      console.warn('Could not save user image prompt message to DB:', dbErr.message);
+    }
+
+    // 3. Transform user's natural prompt (Persian, English, etc.) into a professional English prompt with Groq
+    const promptResult = await generateImagePrompt(trimmedPrompt, { isExplicit: true });
 
     if (!promptResult.isImageRequest) {
       if (req.usageChecked) {
@@ -201,7 +231,7 @@ router.post('/generate', authenticateToken, checkImageLimit, async (req, res) =>
 
     const englishPrompt = promptResult.englishPrompt;
 
-    // 2. Generate image using Cloudflare Workers AI Smart Router
+    // 4. Generate image using Cloudflare Workers AI Smart Router
     let imageResult;
     try {
       imageResult = await generateImage(englishPrompt, options);
@@ -212,7 +242,40 @@ router.post('/generate', authenticateToken, checkImageLimit, async (req, res) =>
       throw cfErr;
     }
 
-    // 3. Record image generation usage against user's daily quota
+    // 5. Save generated image in images table with 24-hour retention
+    let imageSaved = false;
+    try {
+      await db.saveImageRecord({
+        user_id: userId,
+        chat_id: effectiveConvId,
+        image_data: imageResult.image_base64,
+        mime_type: imageResult.mime_type
+      });
+      imageSaved = true;
+    } catch (imgDbErr) {
+      console.warn('Could not save generated image record to DB:', imgDbErr.message);
+    }
+
+    // 6. Save AI generated image message to conversation history
+    try {
+      const dataUri = `data:${imageResult.mime_type};base64,${imageResult.image_base64}`;
+      await db.saveMessage({
+        conversation_id: effectiveConvId,
+        chat_id: effectiveConvId,
+        user_id: userId,
+        sender: 'assistant',
+        role: 'assistant',
+        content: `تصویر تولید شده با هوش مصنوعی برای: "${trimmedPrompt}"\n\nمدل: ${imageResult.model_used}`,
+        image_url: dataUri
+      });
+      if (effectiveConvId) {
+        await db.touchConversation(effectiveConvId);
+      }
+    } catch (msgDbErr) {
+      console.warn('Could not save assistant image message to DB:', msgDbErr.message);
+    }
+
+    // 7. Record image generation usage against user's daily quota
     const usageStats = await recordImageUsage(userId, req.isUnlimited);
 
     return res.json({
@@ -223,6 +286,9 @@ router.post('/generate', authenticateToken, checkImageLimit, async (req, res) =>
       image_base64: imageResult.image_base64,
       mime_type: imageResult.mime_type,
       model_used: imageResult.model_used,
+      image_saved: imageSaved,
+      conversation_id: effectiveConvId,
+      chat_id: effectiveConvId,
       chatRemaining: usageStats ? usageStats.chatRemaining : 100,
       chat_remaining: usageStats ? usageStats.chatRemaining : 100,
       imageRemaining: usageStats ? usageStats.imageRemaining : 5,

@@ -177,4 +177,58 @@ class UsageAndHistoryEndToEndTest {
         assertEquals("assistant", retrievedMessages[1].sender)
         assertEquals("پاسخ مدل در تاریخچه", retrievedMessages[1].content)
     }
+
+    @Test
+    fun `test GenerateImageResponse deserialization and image message persistence`() = runBlocking {
+        val json = """
+            {
+                "success": true,
+                "image_base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+                "mime_type": "image/png",
+                "model_used": "@cf/black-forest-labs/flux-1-schnell",
+                "prompt": "A futuristic robot mascot for BIGI GPT",
+                "image_saved": true,
+                "conversation_id": 999,
+                "image_remaining": 5
+            }
+        """.trimIndent()
+
+        val adapter = moshi.adapter(GenerateImageResponse::class.java)
+        val response = adapter.fromJson(json)
+
+        assertNotNull(response)
+        assertEquals(true, response!!.success)
+        assertEquals("@cf/black-forest-labs/flux-1-schnell", response.modelUsed)
+        assertEquals(999, response.effectiveId)
+        assertEquals(5, response.effectiveImageRemaining)
+        assertEquals(true, response.imageSaved)
+
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = AppDatabase.getInstance(context)
+        val chatDao = db.chatDao()
+
+        val convId = 999
+        val convEntity = LocalConversationEntity(
+            id = convId,
+            title = "تولید تصویر ربات",
+            createdAt = "2026-03-25 12:00:00",
+            updatedAt = "2026-03-25 12:00:00"
+        )
+        chatDao.insertConversation(convEntity)
+
+        val imageAiMsg = LocalMessageEntity(
+            conversationId = convId,
+            sender = "assistant",
+            content = "تصویر با موفقیت تولید شد",
+            imageUrl = "data:${response.mimeType};base64,${response.imageBase64}",
+            createdAt = "2026-03-25 12:00:05"
+        )
+        chatDao.insertMessage(imageAiMsg)
+
+        val retrieved = chatDao.getMessagesForConversation(convId)
+        assertEquals(1, retrieved.size)
+        assertNotNull(retrieved[0].imageUrl)
+        assertTrue(retrieved[0].imageUrl!!.startsWith("data:image/png;base64,"))
+    }
 }
+

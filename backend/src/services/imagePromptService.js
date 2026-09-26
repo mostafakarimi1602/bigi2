@@ -21,9 +21,12 @@ Rules:
 /**
  * Transforms user's natural input into an optimized English image generation prompt
  * @param {string} userInput - The user's input in any language
+ * @param {object} [options] - Options (e.g. isExplicit: boolean)
  * @returns {Promise<{ isImageRequest: boolean, englishPrompt?: string, error?: string }>}
  */
-async function generateImagePrompt(userInput) {
+async function generateImagePrompt(userInput, options = {}) {
+  const isExplicit = options.isExplicit !== false;
+
   if (!userInput || typeof userInput !== 'string' || userInput.trim().length === 0) {
     return {
       isImageRequest: false,
@@ -43,8 +46,21 @@ async function generateImagePrompt(userInput) {
 
   try {
     const chatModel = getChatModel();
+    const systemPromptText = isExplicit
+      ? `You are a world-class prompt engineer for state-of-the-art text-to-image models (FLUX.1, SDXL).
+The user wants to generate an image. Your task is to transform their request (in Persian, English, or any language) into a single, professional, vivid English image prompt.
+Structure your expanded prompt to specifically specify:
+1. Subject (exact appearance, materials, characteristics, expression)
+2. Style (photorealistic, 8k, digital art, cinematic, octane render, or matching artist style)
+3. Lighting (cinematic lighting, volumetric lighting, golden hour, soft studio illumination)
+4. Composition (camera angle, framing, depth of field, rule of thirds)
+5. Details (intricate textures, environment, background atmosphere)
+
+Output strictly the final English prompt text only. Do not add quotes, markdown, greetings, or prefixes.`
+      : SYSTEM_PROMPT;
+
     const messages = [
-      { role: 'system', content: SYSTEM_PROMPT },
+      { role: 'system', content: systemPromptText },
       { role: 'user', content: cleanInput }
     ];
 

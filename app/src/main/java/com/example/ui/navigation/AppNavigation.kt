@@ -126,6 +126,7 @@ fun AppNavigation(
                         onImageSelected = { chatViewModel.onImageSelected(it) },
                         onRemoveImage = { chatViewModel.onRemoveImage() },
                         onSendMessage = { chatViewModel.sendMessage() },
+                        onGenerateImage = { chatViewModel.generateImage() },
                         onNewChat = { chatViewModel.startNewChat() },
                         onOpenSubscription = {
                             subscriptionViewModel.refreshAll()

@@ -28,6 +28,9 @@ interface BigiGptApiService {
     @POST("api/images/analyze")
     suspend fun analyzeImage(@Body request: AnalyzeImageRequest): Response<AnalyzeImageResponse>
 
+    @POST("api/images/generate")
+    suspend fun generateImage(@Body request: GenerateImageRequest): Response<GenerateImageResponse>
+
     @POST("api/chat/analyze-image")
     suspend fun analyzeImageChat(@Body request: AnalyzeImageRequest): Response<AnalyzeImageResponse>
 
