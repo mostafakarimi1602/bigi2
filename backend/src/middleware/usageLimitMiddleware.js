@@ -1,6 +1,8 @@
 const subscriptionService = require('../services/subscriptionService');
 const usageService = require('../services/usageService');
 
+const QUOTA_EXHAUSTED_MESSAGE = 'سهمیه شما تمام شده است لطفا به Pro ارتقا دهید.';
+
 /**
  * Middleware: Checks daily chat message limit for FREE users.
  * Enforces server-side limit (100 messages / day).
@@ -16,9 +18,9 @@ async function checkChatLimit(req, res, next) {
       });
     }
 
-    // If chat request contains an image, route to image limit check
+    // If chat request contains an image, route to image analysis limit check
     if (req.body && req.body.image_base64) {
-      return checkImageLimit(req, res, next);
+      return checkImageAnalysisLimit(req, res, next);
     }
 
     // Check if user has active paid subscription
@@ -34,8 +36,9 @@ async function checkChatLimit(req, res, next) {
     if (!check.allowed) {
       return res.status(429).json({
         success: false,
-        error: 'CHAT_LIMIT_REACHED',
-        message: 'اعتبار پیام متنی شما تمام شده است.',
+        error: QUOTA_EXHAUSTED_MESSAGE,
+        message: QUOTA_EXHAUSTED_MESSAGE,
+        code: 'CHAT_LIMIT_REACHED',
         chat_remaining: 0,
         chatRemaining: 0,
         chatLimit: check.limit
@@ -52,10 +55,9 @@ async function checkChatLimit(req, res, next) {
 }
 
 /**
- * Middleware: Checks daily image analysis limit for FREE users.
- * Enforces server-side limit (6 images / day).
+ * Middleware: Checks daily image analysis limit for FREE users (8 images / day).
  */
-async function checkImageLimit(req, res, next) {
+async function checkImageAnalysisLimit(req, res, next) {
   try {
     const userId = req.user && req.user.id;
     if (!userId) {
@@ -71,27 +73,76 @@ async function checkImageLimit(req, res, next) {
       return next();
     }
 
-    const check = await usageService.checkLimit(userId, 'image');
+    const check = await usageService.checkLimit(userId, 'image_analysis');
 
     if (!check.allowed) {
       return res.status(429).json({
         success: false,
-        error: 'IMAGE_LIMIT_REACHED',
-        message: 'اعتبار تحلیل تصویر شما تمام شده است.',
-        image_remaining: 0,
+        error: QUOTA_EXHAUSTED_MESSAGE,
+        message: QUOTA_EXHAUSTED_MESSAGE,
+        code: 'IMAGE_ANALYSIS_LIMIT_REACHED',
+        image_analysis_remaining: 0,
+        imageAnalysisRemaining: 0,
         imageRemaining: 0,
-        imageLimit: check.limit
+        image_remaining: 0,
+        imageAnalysisLimit: check.limit
       });
     }
 
     req.usageChecked = true;
-    req.usageType = 'image';
+    req.usageType = 'image_analysis';
     next();
   } catch (error) {
-    console.error('Error in checkImageLimit middleware:', error);
+    console.error('Error in checkImageAnalysisLimit middleware:', error);
     next(error);
   }
 }
+
+/**
+ * Middleware: Checks daily image generation limit for FREE users (8 images / day).
+ */
+async function checkImageGenerationLimit(req, res, next) {
+  try {
+    const userId = req.user && req.user.id;
+    if (!userId) {
+      return res.status(401).json({
+        success: false,
+        error: 'کاربر احراز هویت نشده است.'
+      });
+    }
+
+    const isPaid = await subscriptionService.isPaidSubscription(userId);
+    if (isPaid) {
+      req.isUnlimited = true;
+      return next();
+    }
+
+    const check = await usageService.checkLimit(userId, 'image_generation');
+
+    if (!check.allowed) {
+      return res.status(429).json({
+        success: false,
+        error: QUOTA_EXHAUSTED_MESSAGE,
+        message: QUOTA_EXHAUSTED_MESSAGE,
+        code: 'IMAGE_GENERATION_LIMIT_REACHED',
+        image_generation_remaining: 0,
+        imageGenerationRemaining: 0,
+        imageRemaining: 0,
+        image_remaining: 0,
+        imageGenerationLimit: check.limit
+      });
+    }
+
+    req.usageChecked = true;
+    req.usageType = 'image_generation';
+    next();
+  } catch (error) {
+    console.error('Error in checkImageGenerationLimit middleware:', error);
+    next(error);
+  }
+}
+
+const checkImageLimit = checkImageAnalysisLimit;
 
 /**
  * Helper to record usage in DB ONLY after successful AI execution.
@@ -104,6 +155,12 @@ async function recordChatUsage(userId, isUnlimited = false) {
       chatRemaining: 999999,
       chatUsed: 0,
       chatLimit: 999999,
+      imageAnalysisRemaining: 999999,
+      imageAnalysisUsed: 0,
+      imageAnalysisLimit: 999999,
+      imageGenerationRemaining: 999999,
+      imageGenerationUsed: 0,
+      imageGenerationLimit: 999999,
       imageRemaining: 999999,
       imageUsed: 0,
       imageLimit: 999999
@@ -118,35 +175,76 @@ async function recordChatUsage(userId, isUnlimited = false) {
   }
 }
 
-async function recordImageUsage(userId, isUnlimited = false) {
+async function recordImageAnalysisUsage(userId, isUnlimited = false) {
   if (isUnlimited) {
     return {
       plan: 'PAID',
       chatRemaining: 999999,
       chatUsed: 0,
       chatLimit: 999999,
+      imageAnalysisRemaining: 999999,
+      imageAnalysisUsed: 0,
+      imageAnalysisLimit: 999999,
+      imageGenerationRemaining: 999999,
+      imageGenerationUsed: 0,
+      imageGenerationLimit: 999999,
       imageRemaining: 999999,
       imageUsed: 0,
       imageLimit: 999999
     };
   }
   try {
-    return await usageService.recordSuccessUsage(userId, 'image');
+    return await usageService.recordSuccessUsage(userId, 'image_analysis');
   } catch (err) {
-    console.warn(`Could not record image usage for user ${userId}:`, err.message);
-    usageService.releaseInFlight(userId, 'image');
+    console.warn(`Could not record image analysis usage for user ${userId}:`, err.message);
+    usageService.releaseInFlight(userId, 'image_analysis');
     return null;
   }
 }
+
+async function recordImageGenerationUsage(userId, isUnlimited = false) {
+  if (isUnlimited) {
+    return {
+      plan: 'PAID',
+      chatRemaining: 999999,
+      chatUsed: 0,
+      chatLimit: 999999,
+      imageAnalysisRemaining: 999999,
+      imageAnalysisUsed: 0,
+      imageAnalysisLimit: 999999,
+      imageGenerationRemaining: 999999,
+      imageGenerationUsed: 0,
+      imageGenerationLimit: 999999,
+      imageRemaining: 999999,
+      imageUsed: 0,
+      imageLimit: 999999
+    };
+  }
+  try {
+    return await usageService.recordSuccessUsage(userId, 'image_generation');
+  } catch (err) {
+    console.warn(`Could not record image generation usage for user ${userId}:`, err.message);
+    usageService.releaseInFlight(userId, 'image_generation');
+    return null;
+  }
+}
+
+const recordImageUsage = recordImageAnalysisUsage;
 
 function cancelUsageReservation(userId, type = 'chat') {
   usageService.releaseInFlight(userId, type);
 }
 
 module.exports = {
+  QUOTA_EXHAUSTED_MESSAGE,
   checkChatLimit,
   checkImageLimit,
+  checkImageAnalysisLimit,
+  checkImageGenerationLimit,
   recordChatUsage,
   recordImageUsage,
+  recordImageAnalysisUsage,
+  recordImageGenerationUsage,
   cancelUsageReservation
 };
+

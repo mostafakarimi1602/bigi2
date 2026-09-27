@@ -61,6 +61,9 @@ interface BigiGptApiService {
     @GET("api/subscription/campaign")
     suspend fun getCampaignInfo(): Response<CampaignResponse>
 
+    @POST("api/subscription/redeem")
+    suspend fun redeemCode(@Body request: RedeemCodeRequest): Response<RedeemCodeResponse>
+
     @GET("api/health")
     suspend fun checkHealth(): Response<HealthResponse>
 }

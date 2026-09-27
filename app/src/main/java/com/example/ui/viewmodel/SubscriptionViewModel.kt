@@ -59,7 +59,9 @@ data class SubscriptionUiState(
     val currentPlan: String = "FREE",
     val expireDate: String? = null,
     val chatRemaining: Int = 100,
-    val imageRemaining: Int = 6,
+    val imageAnalysisRemaining: Int = 8,
+    val imageGenerationRemaining: Int = 8,
+    val imageRemaining: Int = 8,
     val isPremium: Boolean = false,
     val isExpired: Boolean = false,
     val uiStatus: SubscriptionUiStatus = SubscriptionUiStatus.Idle,
@@ -73,6 +75,11 @@ data class SubscriptionUiState(
     val isPurchaseInProgress: Boolean = false,
     val purchaseLoadingPlanId: String? = null,
     val purchaseStepText: String? = null,
+    // Redeem Code state
+    val giftCodeInput: String = "",
+    val isRedeemingCode: Boolean = false,
+    val redeemSuccessMessage: String? = null,
+    val redeemErrorMessage: String? = null,
     // Debug diagnostics (only visible when BuildConfig.DEBUG is true)
     val diagnostics: BillingDiagnostics = BillingDiagnostics()
 )
@@ -100,13 +107,16 @@ class SubscriptionViewModel(
                 if (status != null) {
                     val isPremiumPlan = status.plan == "BUY_MONTH" || status.plan == "BUY_YEARS"
                     val chatCount = status.effectiveChatRemaining
-                    val imgCount = status.effectiveImageRemaining
+                    val analysisCount = status.effectiveImageAnalysisRemaining
+                    val generationCount = status.effectiveImageGenerationRemaining
                     _uiState.update { current ->
                         current.copy(
                             currentPlan = status.plan,
                             expireDate = status.expireDate,
                             chatRemaining = chatCount,
-                            imageRemaining = imgCount,
+                            imageAnalysisRemaining = analysisCount,
+                            imageGenerationRemaining = generationCount,
+                            imageRemaining = analysisCount,
                             isPremium = isPremiumPlan,
                             isExpired = !isPremiumPlan && (status.expireDate != null || current.expireDate != null)
                         )
@@ -537,5 +547,46 @@ class SubscriptionViewModel(
 
     fun clearFeedbackMessage() {
         _uiState.update { it.copy(feedbackMessage = null, uiStatus = SubscriptionUiStatus.Idle) }
+    }
+
+    fun onGiftCodeChange(code: String) {
+        _uiState.update { it.copy(giftCodeInput = code, redeemErrorMessage = null, redeemSuccessMessage = null) }
+    }
+
+    fun clearRedeemMessages() {
+        _uiState.update { it.copy(redeemErrorMessage = null, redeemSuccessMessage = null) }
+    }
+
+    fun redeemGiftCode() {
+        val code = _uiState.value.giftCodeInput.trim()
+        if (code.isBlank()) {
+            _uiState.update { it.copy(redeemErrorMessage = "لطفاً کد هدیه را وارد کنید.") }
+            return
+        }
+        if (_uiState.value.isRedeemingCode) return
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isRedeemingCode = true, redeemErrorMessage = null, redeemSuccessMessage = null) }
+            val result = chatRepository.redeemCode(code)
+            result.onSuccess { response ->
+                _uiState.update {
+                    it.copy(
+                        isRedeemingCode = false,
+                        giftCodeInput = "",
+                        redeemSuccessMessage = response.message ?: "کد هدیه با موفقیت فعال شد!",
+                        redeemErrorMessage = null
+                    )
+                }
+                refreshAll()
+            }.onFailure { error ->
+                _uiState.update {
+                    it.copy(
+                        isRedeemingCode = false,
+                        redeemErrorMessage = error.message ?: "کد هدیه نامعتبر است.",
+                        redeemSuccessMessage = null
+                    )
+                }
+            }
+        }
     }
 }

@@ -4,15 +4,24 @@ const { authenticateToken } = require('../middleware/auth');
 const {
   checkChatLimit,
   checkImageLimit,
+  checkImageAnalysisLimit,
+  checkImageGenerationLimit,
   recordChatUsage,
   recordImageUsage,
-  cancelUsageReservation
+  recordImageAnalysisUsage,
+  recordImageGenerationUsage,
+  cancelUsageReservation,
+  QUOTA_EXHAUSTED_MESSAGE
 } = require('../middleware/usageLimitMiddleware');
 const {
   callGroqChat,
   analyzeImageWithGroq,
   DEFAULT_SYSTEM_PROMPT
 } = require('../services/groqService');
+const { detectUserIntent } = require('../services/intentDetectionService');
+const { generateImagePrompt } = require('../services/imagePromptService');
+const { generateImage } = require('../services/cloudflareImageService');
+const usageService = require('../services/usageService');
 
 const router = express.Router();
 
@@ -96,7 +105,7 @@ setInterval(() => {
  * Dedicated endpoint for analyzing images using Groq Vision
  * Authenticated via JWT Bearer Token
  */
-router.post('/analyze-image', authenticateToken, checkImageLimit, async (req, res) => {
+router.post('/analyze-image', authenticateToken, checkImageAnalysisLimit, async (req, res) => {
   try {
     const userId = req.user.id;
     const rateLimitKey = `vision_${userId}`;
@@ -173,7 +182,7 @@ router.post('/analyze-image', authenticateToken, checkImageLimit, async (req, re
         prompt: userPrompt
       });
     } catch (aiErr) {
-      cancelUsageReservation(userId, 'image');
+      cancelUsageReservation(userId, 'image_analysis');
       throw aiErr;
     }
 
@@ -196,7 +205,7 @@ router.post('/analyze-image', authenticateToken, checkImageLimit, async (req, re
     }
 
     // Record usage in DB only after successful AI call
-    const usageStats = await recordImageUsage(userId, req.isUnlimited);
+    const usageStats = await recordImageAnalysisUsage(userId, req.isUnlimited);
 
     return res.json({
       success: true,
@@ -208,11 +217,12 @@ router.post('/analyze-image', authenticateToken, checkImageLimit, async (req, re
       },
       reply: aiResult.text,
       analysis: aiResult.text,
-      model: aiResult.model,
       chatRemaining: usageStats ? usageStats.chatRemaining : 100,
       chat_remaining: usageStats ? usageStats.chatRemaining : 100,
-      imageRemaining: usageStats ? usageStats.imageRemaining : 5,
-      image_remaining: usageStats ? usageStats.imageRemaining : 5,
+      imageAnalysisRemaining: usageStats ? usageStats.imageAnalysisRemaining : 8,
+      imageGenerationRemaining: usageStats ? usageStats.imageGenerationRemaining : 8,
+      imageRemaining: usageStats ? usageStats.imageAnalysisRemaining : 8,
+      image_remaining: usageStats ? usageStats.imageAnalysisRemaining : 8,
       usage: usageStats || null,
       conversation_id: effectiveConvId,
       chat_id: effectiveConvId,
@@ -220,7 +230,7 @@ router.post('/analyze-image', authenticateToken, checkImageLimit, async (req, re
     });
   } catch (error) {
     if (req.usageChecked) {
-      cancelUsageReservation(req.user && req.user.id, 'image');
+      cancelUsageReservation(req.user && req.user.id, 'image_analysis');
     }
     console.error('Vision endpoint error:', error.message);
     const statusCode = error.statusCode || 500;
@@ -345,48 +355,168 @@ router.post('/', authenticateToken, checkChatLimit, async (req, res) => {
           prompt: userPrompt || 'لطفاً این تصویر را با دقت و به زبان فارسی تحلیل و توصیف کن.'
         });
       } else {
-        // Standard Chat Model Call with System Prompt & Conversation Context
-        const promptMessages = [
-          {
-            role: 'system',
-            content: DEFAULT_SYSTEM_PROMPT
-          }
-        ];
+        // Section 1: Intelligent Intent Classification with Groq text model
+        const intentResult = await detectUserIntent(userPrompt, false);
 
-        // Append custom structured messages if provided
-        if (Array.isArray(customMessages) && customMessages.length > 0) {
-          customMessages.forEach(m => {
-            if (m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string') {
-              promptMessages.push({ role: m.role, content: m.content });
-            }
-          });
-        } else {
-          // Or append recent conversation history
-          if (Array.isArray(history)) {
-            history.slice(-8).forEach((item) => {
-              if (item && item.sender && typeof item.content === 'string') {
-                promptMessages.push({
-                  role: item.sender === 'user' ? 'user' : 'assistant',
-                  content: item.content
-                });
-              }
+        if (intentResult.intent === 'generate_image') {
+          // Check image generation quota before proceeding
+          const isPaid = req.isUnlimited || await subscriptionService.isPaidSubscription(userId);
+          let genCheck = { allowed: true };
+          if (!isPaid) {
+            genCheck = await usageService.checkLimit(userId, 'image_generation');
+          }
+
+          if (!genCheck.allowed) {
+            cancelUsageReservation(userId, 'chat');
+            return res.status(429).json({
+              success: false,
+              error: QUOTA_EXHAUSTED_MESSAGE,
+              message: QUOTA_EXHAUSTED_MESSAGE,
+              code: 'IMAGE_GENERATION_LIMIT_REACHED',
+              chat_remaining: 0,
+              image_generation_remaining: 0,
+              imageGenerationRemaining: 0,
+              imageRemaining: 0,
+              image_remaining: 0
             });
           }
 
-          promptMessages.push({
-            role: 'user',
-            content: userPrompt
+          // Release the chat reservation since this is image generation
+          cancelUsageReservation(userId, 'chat');
+
+          // Generate professional English prompt with Groq (Section 2)
+          const promptResult = await generateImagePrompt(userPrompt, { isExplicit: true });
+          const englishPrompt = promptResult.isImageRequest ? promptResult.englishPrompt : userPrompt;
+
+          // Call Cloudflare Workers AI image generator
+          const imageResult = await generateImage(englishPrompt);
+
+          // Save generated image to DB
+          let imageSaved = false;
+          try {
+            await db.saveImageRecord({
+              user_id: userId,
+              chat_id: effectiveConvId,
+              image_data: imageResult.image_base64,
+              mime_type: imageResult.mime_type
+            });
+            imageSaved = true;
+          } catch (imgDbErr) {
+            console.warn('Could not save generated image record to DB:', imgDbErr.message);
+          }
+
+          const dataUri = `data:${imageResult.mime_type};base64,${imageResult.image_base64}`;
+          const assistantReplyText = `تصویر تولید شده برای: "${userPrompt}"`;
+
+          // Save assistant message to DB (NO MODEL NAME per Section 8)
+          try {
+            await db.saveMessage({
+              conversation_id: effectiveConvId,
+              chat_id: effectiveConvId,
+              user_id: userId,
+              sender: 'assistant',
+              role: 'assistant',
+              content: assistantReplyText,
+              image_url: dataUri
+            });
+            if (effectiveConvId) {
+              await db.touchConversation(effectiveConvId);
+            }
+          } catch (msgDbErr) {
+            console.warn('Could not save assistant image message to DB:', msgDbErr.message);
+          }
+
+          // Record image generation usage
+          const usageStats = await recordImageGenerationUsage(userId, isPaid);
+
+          return res.json({
+            success: true,
+            action: 'generate',
+            message: {
+              role: 'assistant',
+              sender: 'assistant',
+              content: assistantReplyText
+            },
+            reply: assistantReplyText,
+            prompt: userPrompt,
+            revised_prompt: englishPrompt,
+            image_base64: imageResult.image_base64,
+            mime_type: imageResult.mime_type,
+            image_saved: imageSaved,
+            chatRemaining: usageStats ? usageStats.chatRemaining : 100,
+            chat_remaining: usageStats ? usageStats.chatRemaining : 100,
+            imageAnalysisRemaining: usageStats ? usageStats.imageAnalysisRemaining : 8,
+            imageGenerationRemaining: usageStats ? usageStats.imageGenerationRemaining : 8,
+            imageRemaining: usageStats ? usageStats.imageGenerationRemaining : 8,
+            image_remaining: usageStats ? usageStats.imageGenerationRemaining : 8,
+            usage: usageStats || null,
+            conversation_id: effectiveConvId,
+            chat_id: effectiveConvId,
+            created_at: new Date().toISOString()
           });
         }
 
-        aiResult = await callGroqChat(promptMessages);
+        if (intentResult.intent === 'analyze_image') {
+          // No image was attached, instruct the user politely
+          aiResult = {
+            text: 'لطفاً تصویری که مد نظر دارید را از طریق دکمه گالری پیوست نمایید تا آن را با دقت تحلیل و توصیف کنم.',
+            model: 'intent-guide'
+          };
+        } else if (intentResult.intent === 'edit_image') {
+          // No image was attached for editing
+          aiResult = {
+            text: 'لطفاً تصویری که قصد ویرایش آن را دارید انتخاب یا ارسال فرمایید تا تغییرات مورد نظرتان بررسی شود.',
+            model: 'intent-guide'
+          };
+        } else if (intentResult.intent === 'ambiguous') {
+          aiResult = {
+            text: intentResult.clarificationQuestion || 'آیا تمایل دارید تصویری برای این موضوع بسازم یا به گفت‌وگوی متنی ادامه دهیم؟',
+            model: 'intent-guide'
+          };
+        } else {
+          // Standard Chat Model Call with System Prompt & Conversation Context
+          const promptMessages = [
+            {
+              role: 'system',
+              content: DEFAULT_SYSTEM_PROMPT
+            }
+          ];
+
+          // Append custom structured messages if provided
+          if (Array.isArray(customMessages) && customMessages.length > 0) {
+            customMessages.forEach(m => {
+              if (m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string') {
+                promptMessages.push({ role: m.role, content: m.content });
+              }
+            });
+          } else {
+            // Or append recent conversation history
+            if (Array.isArray(history)) {
+              history.slice(-8).forEach((item) => {
+                if (item && item.sender && typeof item.content === 'string') {
+                  promptMessages.push({
+                    role: item.sender === 'user' ? 'user' : 'assistant',
+                    content: item.content
+                  });
+                }
+              });
+            }
+
+            promptMessages.push({
+              role: 'user',
+              content: userPrompt
+            });
+          }
+
+          aiResult = await callGroqChat(promptMessages);
+        }
       }
     } catch (aiErr) {
-      cancelUsageReservation(userId, image_base64 ? 'image' : 'chat');
+      cancelUsageReservation(userId, image_base64 ? 'image_analysis' : 'chat');
       throw aiErr;
     }
 
-    // 5. Save AI response to DB (graceful fallback)
+    // 5. Save AI response to DB (graceful fallback, NO model name in text)
     try {
       await db.saveMessage({
         conversation_id: effectiveConvId,
@@ -406,7 +536,7 @@ router.post('/', authenticateToken, checkChatLimit, async (req, res) => {
 
     // Record daily usage for user only after success
     const usageStats = image_base64
-      ? await recordImageUsage(userId, req.isUnlimited)
+      ? await recordImageAnalysisUsage(userId, req.isUnlimited)
       : await recordChatUsage(userId, req.isUnlimited);
 
     // 6. Clean and extensible JSON response
@@ -418,12 +548,13 @@ router.post('/', authenticateToken, checkChatLimit, async (req, res) => {
         content: aiResult.text
       },
       reply: aiResult.text,
-      model: aiResult.model,
       chatRemaining: usageStats ? usageStats.chatRemaining : 99,
       chat_remaining: usageStats ? usageStats.chatRemaining : 99,
-      imageRemaining: usageStats ? usageStats.imageRemaining : 6,
-      image_remaining: usageStats ? usageStats.imageRemaining : 6,
-      usage: usageStats || aiResult.usage || null,
+      imageAnalysisRemaining: usageStats ? usageStats.imageAnalysisRemaining : 8,
+      imageGenerationRemaining: usageStats ? usageStats.imageGenerationRemaining : 8,
+      imageRemaining: usageStats ? (image_base64 ? usageStats.imageAnalysisRemaining : usageStats.imageGenerationRemaining) : 8,
+      image_remaining: usageStats ? (image_base64 ? usageStats.imageAnalysisRemaining : usageStats.imageGenerationRemaining) : 8,
+      usage: usageStats || null,
       conversation_id: effectiveConvId,
       chat_id: effectiveConvId,
       created_at: new Date().toISOString()

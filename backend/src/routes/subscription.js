@@ -24,6 +24,12 @@ router.get('/status', authenticateToken, async (req, res) => {
         chatRemaining: 999999,
         chatUsed: 0,
         chatLimit: 999999,
+        imageAnalysisRemaining: 999999,
+        imageAnalysisUsed: 0,
+        imageAnalysisLimit: 999999,
+        imageGenerationRemaining: 999999,
+        imageGenerationUsed: 0,
+        imageGenerationLimit: 999999,
         imageRemaining: 999999,
         imageUsed: 0,
         imageLimit: 999999
@@ -38,6 +44,12 @@ router.get('/status', authenticateToken, async (req, res) => {
       chatRemaining: remaining.chatRemaining,
       chatUsed: remaining.chatUsed,
       chatLimit: remaining.chatLimit,
+      imageAnalysisRemaining: remaining.imageAnalysisRemaining,
+      imageAnalysisUsed: remaining.imageAnalysisUsed,
+      imageAnalysisLimit: remaining.imageAnalysisLimit,
+      imageGenerationRemaining: remaining.imageGenerationRemaining,
+      imageGenerationUsed: remaining.imageGenerationUsed,
+      imageGenerationLimit: remaining.imageGenerationLimit,
       imageRemaining: remaining.imageRemaining,
       imageUsed: remaining.imageUsed,
       imageLimit: remaining.imageLimit
@@ -152,6 +164,54 @@ router.post('/verify', authenticateToken, async (req, res) => {
       success: false,
       code: 'SERVER_ERROR',
       error: 'خطای داخلی سرور در تایید اشتراک.'
+    });
+  }
+});
+
+/**
+ * POST /api/subscription/redeem
+ * Redeems a gift code for user account
+ * Authenticated via JWT Bearer Token
+ *
+ * Payload:
+ * {
+ *   "code": "BIGI2026"
+ * }
+ */
+router.post('/redeem', authenticateToken, async (req, res) => {
+  try {
+    const userId = req.user.id;
+    const { code } = req.body;
+
+    if (!code || typeof code !== 'string' || code.trim().length === 0) {
+      return res.status(400).json({
+        success: false,
+        error: 'لطفاً کد هدیه را وارد کنید.'
+      });
+    }
+
+    const { db } = require('../config/db');
+    const result = await db.redeemGiftCode(code.trim(), userId);
+
+    if (!result.success) {
+      return res.status(400).json({
+        success: false,
+        error: result.error || 'کد هدیه نامعتبر است.'
+      });
+    }
+
+    return res.json({
+      success: true,
+      message: 'کد هدیه با موفقیت فعال شد و اشتراک شما ارتقا یافت!',
+      plan: result.plan,
+      durationDays: result.durationDays,
+      expireDate: result.expireDate
+    });
+  } catch (error) {
+    console.error('Gift code redemption error:', error);
+    return res.status(500).json({
+      success: false,
+      error: 'خطای سرور در اعمال کد هدیه.'
     });
   }
 });

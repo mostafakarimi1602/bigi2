@@ -42,7 +42,8 @@ class ChatRepository(
     init {
         authPreferences.checkAndResetDailyUsageIfNeeded()
         val initialChat = authPreferences.getChatRemaining()
-        val initialImage = authPreferences.getImageRemaining()
+        val initialAnalysis = authPreferences.getImageAnalysisRemaining()
+        val initialGeneration = authPreferences.getImageGenerationRemaining()
         val initialPlan = authPreferences.getPlan()
         val initialExpire = authPreferences.getExpireDate()
 
@@ -50,15 +51,29 @@ class ChatRepository(
             plan = initialPlan,
             expireDate = initialExpire,
             chatRemaining = initialChat,
-            imageRemaining = initialImage
+            imageAnalysisRemaining = initialAnalysis,
+            imageGenerationRemaining = initialGeneration,
+            imageRemaining = initialAnalysis
         )
     }
 
-    fun updateUsageState(chatRemaining: Int, imageRemaining: Int, plan: String = "FREE", expireDate: String? = null) {
+    fun updateUsageState(
+        chatRemaining: Int,
+        imageAnalysisRemaining: Int? = null,
+        imageGenerationRemaining: Int? = null,
+        imageRemaining: Int? = null,
+        plan: String = "FREE",
+        expireDate: String? = null
+    ) {
         val safeChat = chatRemaining.coerceAtLeast(0)
-        val safeImage = imageRemaining.coerceAtLeast(0)
+        val current = _subscriptionStatusFlow.value
+        val safeAnalysis = (imageAnalysisRemaining ?: imageRemaining ?: current?.effectiveImageAnalysisRemaining ?: authPreferences.getImageAnalysisRemaining()).coerceAtLeast(0)
+        val safeGeneration = (imageGenerationRemaining ?: current?.effectiveImageGenerationRemaining ?: authPreferences.getImageGenerationRemaining()).coerceAtLeast(0)
+
         authPreferences.saveChatRemaining(safeChat)
-        authPreferences.saveImageRemaining(safeImage)
+        authPreferences.saveImageAnalysisRemaining(safeAnalysis)
+        authPreferences.saveImageGenerationRemaining(safeGeneration)
+
         if (plan != "FREE") {
             authPreferences.savePlan(plan)
         }
@@ -66,7 +81,6 @@ class ChatRepository(
             authPreferences.saveExpireDate(expireDate)
         }
 
-        val current = _subscriptionStatusFlow.value
         val effectivePlan = if (plan != "FREE") plan else (current?.plan ?: authPreferences.getPlan())
         val effectiveExpire = expireDate ?: current?.expireDate ?: authPreferences.getExpireDate()
 
@@ -74,7 +88,9 @@ class ChatRepository(
             plan = effectivePlan,
             expireDate = effectiveExpire,
             chatRemaining = safeChat,
-            imageRemaining = safeImage
+            imageAnalysisRemaining = safeAnalysis,
+            imageGenerationRemaining = safeGeneration,
+            imageRemaining = safeAnalysis
         )
     }
 
@@ -200,15 +216,20 @@ class ChatRepository(
                     val isImage = imageUri != null
                     val serverChat = body.effectiveChatRemaining
                         ?: if (!isImage) (beforeChatRemaining - 1).coerceAtLeast(0) else beforeChatRemaining
-                    val serverImage = body.effectiveImageRemaining
-                        ?: if (isImage) (beforeImageRemaining - 1).coerceAtLeast(0) else beforeImageRemaining
+                    val serverAnalysis = body.effectiveImageAnalysisRemaining
+                        ?: if (isImage) (authPreferences.getImageAnalysisRemaining() - 1).coerceAtLeast(0) else authPreferences.getImageAnalysisRemaining()
+                    val serverGeneration = body.effectiveImageGenerationRemaining ?: authPreferences.getImageGenerationRemaining()
 
                     if (BuildConfig.DEBUG) {
                         Log.d("BIGI_GPT_DIAG", "BEFORE_CHAT_REMAINING=$beforeChatRemaining")
                         Log.d("BIGI_GPT_DIAG", "SERVER_CHAT_REMAINING=$serverChat")
                     }
 
-                    updateUsageState(serverChat, serverImage)
+                    updateUsageState(
+                        chatRemaining = serverChat,
+                        imageAnalysisRemaining = serverAnalysis,
+                        imageGenerationRemaining = serverGeneration
+                    )
 
                     // Persist to local Room database for resilient offline/kill retrieval
                     val nowStr = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
@@ -261,7 +282,9 @@ class ChatRepository(
                             conversationId = returnedConvId,
                             chatId = returnedConvId,
                             chatRemaining = serverChat,
-                            imageRemaining = serverImage
+                            imageRemaining = serverAnalysis,
+                            imageAnalysisRemaining = serverAnalysis,
+                            imageGenerationRemaining = serverGeneration
                         )
                     )
                 } else {
@@ -345,14 +368,19 @@ class ChatRepository(
                 val hasText = body.analysis != null || body.reply != null
                 if (body.success && hasText) {
                     val serverChat = body.effectiveChatRemaining ?: beforeChatRemaining
-                    val serverImage = body.effectiveImageRemaining ?: (beforeImageRemaining - 1).coerceAtLeast(0)
+                    val serverAnalysis = body.effectiveImageAnalysisRemaining ?: (authPreferences.getImageAnalysisRemaining() - 1).coerceAtLeast(0)
+                    val serverGeneration = body.effectiveImageGenerationRemaining ?: authPreferences.getImageGenerationRemaining()
 
                     if (BuildConfig.DEBUG) {
                         Log.d("BIGI_GPT_DIAG", "BEFORE_IMAGE_REMAINING=$beforeImageRemaining")
-                        Log.d("BIGI_GPT_DIAG", "SERVER_IMAGE_REMAINING=$serverImage")
+                        Log.d("BIGI_GPT_DIAG", "SERVER_ANALYSIS_REMAINING=$serverAnalysis")
                     }
 
-                    updateUsageState(serverChat, serverImage)
+                    updateUsageState(
+                        chatRemaining = serverChat,
+                        imageAnalysisRemaining = serverAnalysis,
+                        imageGenerationRemaining = serverGeneration
+                    )
 
                     val nowStr = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
                     val returnedConvId = body.effectiveId ?: effConvId
@@ -404,7 +432,9 @@ class ChatRepository(
                             conversationId = returnedConvId,
                             chatId = returnedConvId,
                             chatRemaining = serverChat,
-                            imageRemaining = serverImage
+                            imageRemaining = serverAnalysis,
+                            imageAnalysisRemaining = serverAnalysis,
+                            imageGenerationRemaining = serverGeneration
                         )
                     )
                 } else {
@@ -484,9 +514,14 @@ class ChatRepository(
                 val body = response.body()!!
                 if (body.success && !body.imageBase64.isNullOrBlank()) {
                     val serverChat = body.effectiveChatRemaining ?: beforeChatRemaining
-                    val serverImage = body.effectiveImageRemaining ?: (beforeImageRemaining - 1).coerceAtLeast(0)
+                    val serverAnalysis = body.effectiveImageAnalysisRemaining ?: authPreferences.getImageAnalysisRemaining()
+                    val serverGeneration = body.effectiveImageGenerationRemaining ?: (authPreferences.getImageGenerationRemaining() - 1).coerceAtLeast(0)
 
-                    updateUsageState(serverChat, serverImage)
+                    updateUsageState(
+                        chatRemaining = serverChat,
+                        imageAnalysisRemaining = serverAnalysis,
+                        imageGenerationRemaining = serverGeneration
+                    )
 
                     val nowStr = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
                     val returnedConvId = body.effectiveId ?: effConvId
@@ -535,7 +570,9 @@ class ChatRepository(
                             conversationId = returnedConvId,
                             chatId = returnedConvId,
                             chatRemaining = serverChat,
-                            imageRemaining = serverImage
+                            imageAnalysisRemaining = serverAnalysis,
+                            imageGenerationRemaining = serverGeneration,
+                            imageRemaining = serverGeneration
                         )
                     )
                 } else {
@@ -548,19 +585,20 @@ class ChatRepository(
                 val rawErr = response.errorBody()?.string()
                 val (errorMsg, errorCode) = parseErrorDetails(rawErr)
 
-                if (response.code() == 429 || errorCode == "IMAGE_LIMIT_REACHED") {
+                if (response.code() == 429 || errorCode == "IMAGE_LIMIT_REACHED" || errorCode == "IMAGE_GENERATION_LIMIT_REACHED") {
                     updateUsageState(
                         chatRemaining = _subscriptionStatusFlow.value?.effectiveChatRemaining ?: 100,
-                        imageRemaining = 0
+                        imageAnalysisRemaining = _subscriptionStatusFlow.value?.effectiveImageAnalysisRemaining ?: 8,
+                        imageGenerationRemaining = 0
                     )
-                    return@withContext Result.failure(Exception(errorMsg ?: "سهمیه تصویر شما تمام شده است لطفا به Pro ارتقا دهید."))
+                    return@withContext Result.failure(Exception(errorMsg ?: "سهمیه شما تمام شده است لطفا به Pro ارتقا دهید."))
                 }
 
                 val fallbackMsg = when (response.code()) {
                     400 -> "درخواست تولید تصویر نامعتبر است."
                     401 -> "نشست کاربری شما منقضی شده است. لطفاً مجدداً وارد حساب خود شوید."
                     403 -> "دسترسی غیرمجاز است."
-                    429 -> "سهمیه تصویر شما تمام شده است لطفا به Pro ارتقا دهید."
+                    429 -> "سهمیه شما تمام شده است لطفا به Pro ارتقا دهید."
                     500 -> "خطای سرور در ارتباط با سرویس تولید تصویر."
                     502, 503 -> "سرویس تولید تصویر هوش مصنوعی موقتاً در دسترس نیست. لطفاً مجدداً تلاش کنید."
                     504 -> "زمان انتظار برای تولید تصویر به پایان رسید (Timeout)."
@@ -858,7 +896,8 @@ class ChatRepository(
     suspend fun getSubscriptionStatus(): Result<SubscriptionStatusResponse> = withContext(Dispatchers.IO) {
         try {
             val cachedChat = authPreferences.getChatRemaining()
-            val cachedImage = authPreferences.getImageRemaining()
+            val cachedAnalysis = authPreferences.getImageAnalysisRemaining()
+            val cachedGeneration = authPreferences.getImageGenerationRemaining()
             val cachedPlan = authPreferences.getPlan()
             val cachedExpire = authPreferences.getExpireDate()
 
@@ -867,10 +906,22 @@ class ChatRepository(
                 if (response.isSuccessful && response.body() != null) {
                     val body = response.body()!!
                     val finalChat = body.effectiveChatRemaining
-                    val finalImage = body.effectiveImageRemaining
-                    updateUsageState(finalChat, finalImage, body.plan, body.expireDate)
+                    val finalAnalysis = body.effectiveImageAnalysisRemaining
+                    val finalGeneration = body.effectiveImageGenerationRemaining
+                    updateUsageState(
+                        chatRemaining = finalChat,
+                        imageAnalysisRemaining = finalAnalysis,
+                        imageGenerationRemaining = finalGeneration,
+                        plan = body.plan,
+                        expireDate = body.expireDate
+                    )
                     return@withContext Result.success(
-                        body.copy(chatRemaining = finalChat, imageRemaining = finalImage)
+                        body.copy(
+                            chatRemaining = finalChat,
+                            imageAnalysisRemaining = finalAnalysis,
+                            imageGenerationRemaining = finalGeneration,
+                            imageRemaining = finalAnalysis
+                        )
                     )
                 }
             } catch (netErr: Exception) {
@@ -881,10 +932,33 @@ class ChatRepository(
                 plan = cachedPlan,
                 expireDate = cachedExpire,
                 chatRemaining = cachedChat,
-                imageRemaining = cachedImage
+                imageAnalysisRemaining = cachedAnalysis,
+                imageGenerationRemaining = cachedGeneration,
+                imageRemaining = cachedAnalysis
             )
             _subscriptionStatusFlow.value = fallback
             Result.success(fallback)
+        } catch (e: Exception) {
+            Result.failure(Exception(resolveNetworkError(e)))
+        }
+    }
+
+    suspend fun redeemCode(code: String): Result<RedeemCodeResponse> = withContext(Dispatchers.IO) {
+        try {
+            val request = RedeemCodeRequest(code = code.trim())
+            val response = apiClient.getApiService().redeemCode(request)
+            if (response.isSuccessful && response.body() != null) {
+                val body = response.body()!!
+                if (body.success) {
+                    getSubscriptionStatus()
+                    Result.success(body)
+                } else {
+                    Result.failure(Exception(body.error ?: "کد هدیه نامعتبر است."))
+                }
+            } else {
+                val errorMsg = parseErrorMessage(response.errorBody()?.string())
+                Result.failure(Exception(errorMsg ?: "خطا در اعمال کد هدیه (${response.code()})"))
+            }
         } catch (e: Exception) {
             Result.failure(Exception(resolveNetworkError(e)))
         }

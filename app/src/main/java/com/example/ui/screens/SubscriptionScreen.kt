@@ -49,6 +49,8 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -195,7 +197,8 @@ fun SubscriptionScreen(
                     currentPlan = uiState.currentPlan,
                     expireDate = uiState.expireDate,
                     chatRemaining = uiState.chatRemaining,
-                    imageRemaining = uiState.imageRemaining
+                    imageAnalysisRemaining = uiState.imageAnalysisRemaining,
+                    imageGenerationRemaining = uiState.imageGenerationRemaining
                 )
 
                 Spacer(modifier = Modifier.height(16.dp))
@@ -239,7 +242,20 @@ fun SubscriptionScreen(
                 FreePlanCard(
                     isCurrentPlan = uiState.currentPlan != "BUY_MONTH" && uiState.currentPlan != "BUY_YEARS",
                     chatRemaining = uiState.chatRemaining,
-                    imageRemaining = uiState.imageRemaining
+                    imageAnalysisRemaining = uiState.imageAnalysisRemaining,
+                    imageGenerationRemaining = uiState.imageGenerationRemaining
+                )
+
+                Spacer(modifier = Modifier.height(20.dp))
+
+                // Section 9: Redeem Code Card (کد هدیه)
+                GiftCodeCard(
+                    giftCodeInput = uiState.giftCodeInput,
+                    onGiftCodeChange = { viewModel.onGiftCodeChange(it) },
+                    onApplyClick = { viewModel.redeemGiftCode() },
+                    isRedeeming = uiState.isRedeemingCode,
+                    successMessage = uiState.redeemSuccessMessage,
+                    errorMessage = uiState.redeemErrorMessage
                 )
 
                 Spacer(modifier = Modifier.height(20.dp))
@@ -282,7 +298,8 @@ private fun CurrentStatusCard(
     currentPlan: String,
     expireDate: String?,
     chatRemaining: Int,
-    imageRemaining: Int
+    imageAnalysisRemaining: Int,
+    imageGenerationRemaining: Int
 ) {
     val infiniteTransition = rememberInfiniteTransition(label = "status_free_pulse")
     val freePulseAlpha by infiniteTransition.animateFloat(
@@ -423,8 +440,9 @@ private fun CurrentStatusCard(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceAround
                 ) {
-                    UsagePill(label = "پیام باقیمانده امروز", count = "$chatRemaining / 100")
-                    UsagePill(label = "تحلیل تصویر باقیمانده", count = "$imageRemaining / 6")
+                    UsagePill(label = "پیام‌های باقی‌مانده", count = "$chatRemaining / 100")
+                    UsagePill(label = "تحلیل تصویر باقی‌مانده", count = "$imageAnalysisRemaining / 8")
+                    UsagePill(label = "تولید تصویر باقی‌مانده", count = "$imageGenerationRemaining / 8")
                 }
             }
         }
@@ -921,7 +939,8 @@ private fun MonthlyPlanCard(
 private fun FreePlanCard(
     isCurrentPlan: Boolean,
     chatRemaining: Int,
-    imageRemaining: Int
+    imageAnalysisRemaining: Int,
+    imageGenerationRemaining: Int
 ) {
     val infiniteTransition = rememberInfiniteTransition(label = "free_pulse")
     val pulseAlpha by infiniteTransition.animateFloat(
@@ -1021,11 +1040,12 @@ private fun FreePlanCard(
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            // Features list
+            // Features list per Section 5
             val freeFeatures = listOf(
                 "100 پیام متنی در هر 24 ساعت",
-                "6 پردازش و تحلیل تصویر با هوش مصنوعی در هر روز",
-                "ریست خودکار سهمیه هر شب در ساعت 00:00",
+                "8 تحلیل تصویر با هوش مصنوعی در هر 24 ساعت",
+                "8 تولید تصویر با هوش مصنوعی در هر 24 ساعت",
+                "ریست خودکار سهمیه در هر 24 ساعت",
                 "دسترسی به سرعت استاندارد مدل هوش مصنوعی"
             )
             freeFeatures.forEach { feature ->
@@ -1047,37 +1067,156 @@ private fun FreePlanCard(
                     )
                 }
             }
+        }
+    }
+}
 
-            Spacer(modifier = Modifier.height(16.dp))
-
-            if (isCurrentPlan) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = tealBadgeBg.copy(alpha = 0.15f),
-                    border = BorderStroke(1.dp, tealBorder.copy(alpha = 0.4f)),
+@Composable
+private fun GiftCodeCard(
+    giftCodeInput: String,
+    onGiftCodeChange: (String) -> Unit,
+    onApplyClick: () -> Unit,
+    isRedeeming: Boolean,
+    successMessage: String?,
+    errorMessage: String?
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("gift_code_card"),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = Color(0xFF0F1A2E)),
+        border = BorderStroke(1.2.dp, Color(0xFF1E2D4A))
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .height(44.dp)
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(CyberCyan.copy(alpha = 0.15f)),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxSize(),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.CheckCircle,
-                            contentDescription = null,
-                            tint = tealLight,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
+                    Icon(
+                        imageVector = Icons.Default.Star,
+                        contentDescription = "کد هدیه",
+                        tint = CyberCyan,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(10.dp))
+                Column {
+                    Text(
+                        text = "کد هدیه",
+                        color = Color.White,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "کد تخفیف یا اشتراک ویژه خود را وارد و فعال کنید",
+                        color = TextSecondaryDark,
+                        fontSize = 12.sp
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedTextField(
+                    value = giftCodeInput,
+                    onValueChange = onGiftCodeChange,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(52.dp)
+                        .testTag("gift_code_input"),
+                    placeholder = {
                         Text(
-                            text = "طرح فعال فعلی شما",
-                            color = tealLight,
-                            fontWeight = FontWeight.Bold,
+                            text = "مثال: BIGI2026",
+                            color = TextSecondaryDark,
                             fontSize = 13.sp
                         )
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = DeepSpaceNavy,
+                        unfocusedContainerColor = DeepSpaceNavy,
+                        focusedBorderColor = CyberCyan,
+                        unfocusedBorderColor = Color(0xFF1E293B),
+                        focusedTextColor = Color.White,
+                        unfocusedTextColor = Color.White
+                    )
+                )
+
+                Spacer(modifier = Modifier.width(10.dp))
+
+                Button(
+                    onClick = onApplyClick,
+                    enabled = !isRedeeming && giftCodeInput.isNotBlank(),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = CyberCyan,
+                        contentColor = Color(0xFF030712)
+                    ),
+                    modifier = Modifier
+                        .height(52.dp)
+                        .testTag("apply_gift_code_button")
+                ) {
+                    if (isRedeeming) {
+                        CircularProgressIndicator(
+                            color = Color(0xFF030712),
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp
+                        )
+                    } else {
+                        Text(
+                            text = "اعمال کد",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.5.sp
+                        )
                     }
+                }
+            }
+
+            if (!successMessage.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = Color(0xFF10B981).copy(alpha = 0.15f),
+                    border = BorderStroke(1.dp, Color(0xFF10B981).copy(alpha = 0.4f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "✅ $successMessage",
+                        color = Color(0xFF34D399),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
+                }
+            }
+
+            if (!errorMessage.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = ErrorRed.copy(alpha = 0.15f),
+                    border = BorderStroke(1.dp, ErrorRed.copy(alpha = 0.4f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "❌ $errorMessage",
+                        color = Color(0xFFFF9E9E),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
                 }
             }
         }

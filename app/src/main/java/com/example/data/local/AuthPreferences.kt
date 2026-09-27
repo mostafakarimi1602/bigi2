@@ -23,7 +23,11 @@ class AuthPreferences(context: Context) {
         // Production Backend URL on Render
         const val DEFAULT_BASE_URL = "https://bigi-gpt.onrender.com/"
         const val DEFAULT_CHAT_LIMIT = 100
-        const val DEFAULT_IMAGE_LIMIT = 6
+        const val DEFAULT_IMAGE_ANALYSIS_LIMIT = 8
+        const val DEFAULT_IMAGE_GENERATION_LIMIT = 8
+        const val DEFAULT_IMAGE_LIMIT = 8
+        private const val KEY_IMAGE_ANALYSIS_REMAINING = "image_analysis_remaining_count"
+        private const val KEY_IMAGE_GENERATION_REMAINING = "image_generation_remaining_count"
         private const val KEY_DELETED_CONVERSATIONS = "deleted_conversation_ids"
     }
 
@@ -94,6 +98,8 @@ class AuthPreferences(context: Context) {
         if (savedDate == null || savedDate != today) {
             prefs.edit()
                 .putInt(KEY_CHAT_REMAINING, DEFAULT_CHAT_LIMIT)
+                .putInt(KEY_IMAGE_ANALYSIS_REMAINING, DEFAULT_IMAGE_ANALYSIS_LIMIT)
+                .putInt(KEY_IMAGE_GENERATION_REMAINING, DEFAULT_IMAGE_GENERATION_LIMIT)
                 .putInt(KEY_IMAGE_REMAINING, DEFAULT_IMAGE_LIMIT)
                 .putString(KEY_USAGE_RESET_DATE, today)
                 .apply()
@@ -110,6 +116,35 @@ class AuthPreferences(context: Context) {
         val today = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
         prefs.edit()
             .putInt(KEY_CHAT_REMAINING, safeCount)
+            .putString(KEY_USAGE_RESET_DATE, today)
+            .apply()
+    }
+
+    fun getImageAnalysisRemaining(): Int {
+        checkAndResetDailyUsageIfNeeded()
+        return prefs.getInt(KEY_IMAGE_ANALYSIS_REMAINING, DEFAULT_IMAGE_ANALYSIS_LIMIT)
+    }
+
+    fun saveImageAnalysisRemaining(count: Int) {
+        val safeCount = count.coerceAtLeast(0)
+        val today = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
+        prefs.edit()
+            .putInt(KEY_IMAGE_ANALYSIS_REMAINING, safeCount)
+            .putInt(KEY_IMAGE_REMAINING, safeCount)
+            .putString(KEY_USAGE_RESET_DATE, today)
+            .apply()
+    }
+
+    fun getImageGenerationRemaining(): Int {
+        checkAndResetDailyUsageIfNeeded()
+        return prefs.getInt(KEY_IMAGE_GENERATION_REMAINING, DEFAULT_IMAGE_GENERATION_LIMIT)
+    }
+
+    fun saveImageGenerationRemaining(count: Int) {
+        val safeCount = count.coerceAtLeast(0)
+        val today = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
+        prefs.edit()
+            .putInt(KEY_IMAGE_GENERATION_REMAINING, safeCount)
             .putString(KEY_USAGE_RESET_DATE, today)
             .apply()
     }

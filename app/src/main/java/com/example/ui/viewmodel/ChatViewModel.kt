@@ -101,7 +101,7 @@ class ChatViewModel(
                         localImageUri = uri,
                         generatedImageBase64 = base64,
                         imageUrl = imgUrl,
-                        modelBadge = if (!isUser) "BIGI AI" else null
+                        modelBadge = null
                     )
                 }
                 _uiState.update {
@@ -215,10 +215,10 @@ class ChatViewModel(
         // Pre-check quota on client side
         val currentStatus = _uiState.value.subscriptionStatus
         val isPaid = (currentStatus?.plan != null && !currentStatus.plan.equals("FREE", ignoreCase = true)) || (currentStatus?.isPremium == true)
-        val imgRem = currentStatus?.effectiveImageRemaining ?: 6
+        val genRem = currentStatus?.effectiveImageGenerationRemaining ?: 8
 
-        if (!isPaid && imgRem <= 0) {
-            _uiState.update { it.copy(errorMessage = "سهمیه تصویر شما تمام شده است لطفا به Pro ارتقا دهید.") }
+        if (!isPaid && genRem <= 0) {
+            _uiState.update { it.copy(errorMessage = "سهمیه شما تمام شده است لطفا به Pro ارتقا دهید.") }
             return
         }
 
@@ -246,27 +246,31 @@ class ChatViewModel(
             )
 
             result.onSuccess { response ->
-                val modelUsed = response.modelUsed ?: "Workers AI"
                 val aiMessage = UiChatMessage(
                     sender = MessageSender.AI,
-                    text = "تصویر با موفقیت تولید شد ✨\n\nمدل: $modelUsed",
+                    text = "تصویر با موفقیت تولید شد ✨",
                     generatedImageBase64 = response.imageBase64,
                     imageUrl = "data:${response.mimeType ?: "image/jpeg"};base64,${response.imageBase64}",
-                    modelBadge = modelUsed
+                    modelBadge = null
                 )
 
                 val effectiveId = response.effectiveId ?: convIdToSend
                 val cRem = response.effectiveChatRemaining ?: chatRepository.authPreferences.getChatRemaining()
-                val iRem = response.effectiveImageRemaining ?: chatRepository.authPreferences.getImageRemaining()
+                val aRem = response.effectiveImageAnalysisRemaining ?: chatRepository.authPreferences.getImageAnalysisRemaining()
+                val gRem = response.effectiveImageGenerationRemaining ?: chatRepository.authPreferences.getImageGenerationRemaining()
 
                 _uiState.update { current ->
                     val updatedSub = current.subscriptionStatus?.copy(
                         chatRemaining = cRem,
-                        imageRemaining = iRem
+                        imageAnalysisRemaining = aRem,
+                        imageGenerationRemaining = gRem,
+                        imageRemaining = aRem
                     ) ?: com.example.data.model.SubscriptionStatusResponse(
                         plan = "FREE",
                         chatRemaining = cRem,
-                        imageRemaining = iRem
+                        imageAnalysisRemaining = aRem,
+                        imageGenerationRemaining = gRem,
+                        imageRemaining = aRem
                     )
                     current.copy(
                         messages = current.messages + aiMessage,
@@ -318,10 +322,10 @@ class ChatViewModel(
         val currentStatus = _uiState.value.subscriptionStatus
         val isPaid = (currentStatus?.plan != null && !currentStatus.plan.equals("FREE", ignoreCase = true)) || (currentStatus?.isPremium == true)
         val chatRem = currentStatus?.effectiveChatRemaining ?: 100
-        val imgRem = currentStatus?.effectiveImageRemaining ?: 6
+        val analysisRem = currentStatus?.effectiveImageAnalysisRemaining ?: 8
 
         if (!isPaid) {
-            if (imageUri != null && imgRem <= 0) {
+            if (imageUri != null && analysisRem <= 0) {
                 _uiState.update { it.copy(errorMessage = "سهمیه شما تمام شده است لطفا به Pro ارتقا دهید.") }
                 return
             }
@@ -374,11 +378,12 @@ class ChatViewModel(
                 val aiMessage = UiChatMessage(
                     sender = MessageSender.AI,
                     text = aiText,
-                    modelBadge = response.model ?: "Groq AI"
+                    modelBadge = null
                 )
                 val effectiveId = response.effectiveId ?: convIdToSend
                 val cRem = response.effectiveChatRemaining ?: chatRepository.authPreferences.getChatRemaining()
-                val iRem = response.effectiveImageRemaining ?: chatRepository.authPreferences.getImageRemaining()
+                val aRem = response.effectiveImageAnalysisRemaining ?: chatRepository.authPreferences.getImageAnalysisRemaining()
+                val gRem = response.effectiveImageGenerationRemaining ?: chatRepository.authPreferences.getImageGenerationRemaining()
 
                 if (BuildConfig.DEBUG) {
                     Log.d("BIGI_GPT_DIAG", "VIEWMODEL_CHAT_REMAINING=$cRem")
@@ -388,11 +393,15 @@ class ChatViewModel(
                 _uiState.update { current ->
                     val updatedSub = current.subscriptionStatus?.copy(
                         chatRemaining = cRem,
-                        imageRemaining = iRem
+                        imageAnalysisRemaining = aRem,
+                        imageGenerationRemaining = gRem,
+                        imageRemaining = aRem
                     ) ?: com.example.data.model.SubscriptionStatusResponse(
                         plan = "FREE",
                         chatRemaining = cRem,
-                        imageRemaining = iRem
+                        imageAnalysisRemaining = aRem,
+                        imageGenerationRemaining = gRem,
+                        imageRemaining = aRem
                     )
                     current.copy(
                         messages = current.messages + aiMessage,

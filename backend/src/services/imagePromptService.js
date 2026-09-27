@@ -1,31 +1,38 @@
 const { callGroqChat, getChatModel } = require('./groqService');
 
-const SYSTEM_PROMPT = `You are a specialized AI prompt engineer for state-of-the-art text-to-image models (like FLUX.1 and Stable Diffusion XL).
-Your task is to convert the user's natural language request (which may be in Persian/Farsi, English, or any other language) into a single, high-quality, descriptive English image generation prompt.
+const SYSTEM_PROMPT = `You are a specialized AI prompt engineer for state-of-the-art text-to-image models (FLUX.1, SDXL).
+Your task is to convert the user's natural language request (in Persian/Farsi, English, or any language) into a single, high-quality, descriptive English image generation prompt.
 
-Rules:
-1. Preserve the user's exact subject, intent, and creative direction.
-2. Enrich the prompt with beneficial visual details where appropriate:
-   - Subject specifics (appearance, materials, expression, textures)
-   - Environment and background setting
-   - Lighting (e.g. golden hour, volumetric light, cinematic lighting, soft studio light)
-   - Composition and framing (e.g. wide shot, close-up, eye-level, dynamic angle)
-   - Style or photographic attributes (e.g. photorealistic, 8k resolution, cinematic, octane render, digital art, oil painting, or vintage film if requested)
-   - Mood and color palette
-3. Do NOT invent unrelated concepts or characters the user did not request.
-4. Output must be strictly in ENGLISH.
-5. If the user's message is NOT a request to create, draw, or generate an image or visual scene (e.g. general chit-chat like "hello", "how are you", coding questions, math problems, trivia, factual questions like "what is the capital of France"), respond with EXACTLY: NOT_AN_IMAGE_REQUEST
-6. Do NOT include any explanations, greetings, quotes, backticks, markdown, or prefixes like "Prompt:". Output ONLY the raw prompt text.
-7. Keep the prompt concise, vivid, and under 250 words.`;
+MANDATORY RULES:
+1. Preserve the user's exact intent and core direction without dropping any user-specified requirement.
+2. Specifically capture and express:
+   - Main subject (exact appearance, materials, characteristics, expression)
+   - Exact count of objects or people (e.g. one, two, a group of three)
+   - Physical appearance & visual traits
+   - Colors and color palette
+   - Clothing, attire, and accessories (if any person/character)
+   - Background, setting, and environment
+   - Art style (photorealistic, 8k, digital art, cinematic, oil painting, anime, etc.)
+   - Camera angle (eye-level, wide shot, close-up, low-angle, top-down)
+   - Composition and framing
+   - Lighting (golden hour, volumetric rays, cinematic lighting, studio illumination)
+   - Specific details requested by the user
+   - Aspect ratio or dimensions if mentioned by the user (e.g., 16:9 widescreen, 1:1 square, 9:16 portrait)
+3. Do NOT omit any important detail specified by the user.
+4. Do NOT add new details that contradict the user's request.
+5. Output must be strictly in ENGLISH.
+6. The output must contain ONLY the final English visual prompt text. Do NOT include greetings, conversational intros, explanations, quotation marks, or prefixes like "Prompt:".
+7. If the user message is purely conversational chit-chat with no visual creation intent (e.g. "سلام", "پایتون چیست؟", "یک شعر بنویس"), reply with EXACTLY: NOT_AN_IMAGE_REQUEST`;
 
 /**
  * Transforms user's natural input into an optimized English image generation prompt
  * @param {string} userInput - The user's input in any language
- * @param {object} [options] - Options (e.g. isExplicit: boolean)
+ * @param {object} [options] - Options (e.g. isExplicit: boolean, isEdit: boolean)
  * @returns {Promise<{ isImageRequest: boolean, englishPrompt?: string, error?: string }>}
  */
 async function generateImagePrompt(userInput, options = {}) {
   const isExplicit = options.isExplicit !== false;
+  const isEdit = options.isEdit === true;
 
   if (!userInput || typeof userInput !== 'string' || userInput.trim().length === 0) {
     return {
@@ -46,17 +53,13 @@ async function generateImagePrompt(userInput, options = {}) {
 
   try {
     const chatModel = getChatModel();
-    const systemPromptText = isExplicit
-      ? `You are a world-class prompt engineer for state-of-the-art text-to-image models (FLUX.1, SDXL).
-The user wants to generate an image. Your task is to transform their request (in Persian, English, or any language) into a single, professional, vivid English image prompt.
-Structure your expanded prompt to specifically specify:
-1. Subject (exact appearance, materials, characteristics, expression)
-2. Style (photorealistic, 8k, digital art, cinematic, octane render, or matching artist style)
-3. Lighting (cinematic lighting, volumetric lighting, golden hour, soft studio illumination)
-4. Composition (camera angle, framing, depth of field, rule of thirds)
-5. Details (intricate textures, environment, background atmosphere)
-
-Output strictly the final English prompt text only. Do not add quotes, markdown, greetings, or prefixes.`
+    const systemPromptText = isEdit
+      ? `You are an expert prompt engineer specializing in image editing descriptions.
+The user wants to edit/modify an existing image (in Persian or English).
+Transform their edit request into a precise English description of the modified image:
+- Clearly state the desired modification (e.g. changing background, altering colors, adding/removing objects, modifying lighting).
+- Keep all other original visual elements intact without changing them.
+- Output ONLY the final English descriptive prompt text.`
       : SYSTEM_PROMPT;
 
     const messages = [

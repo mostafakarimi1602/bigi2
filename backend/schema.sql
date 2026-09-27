@@ -81,12 +81,13 @@ CREATE TABLE IF NOT EXISTS image_requests (
 
 CREATE INDEX IF NOT EXISTS idx_image_requests_user_id ON image_requests(user_id);
 
--- 5. User Usage Table (Phase 5: Daily limits tracking)
+-- 5. User Usage Table (Phase 5: Daily limits tracking - chat, image_analysis, image_generation)
 CREATE TABLE IF NOT EXISTS user_usage (
     id SERIAL PRIMARY KEY,
     user_id INTEGER NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
     chat_count INTEGER DEFAULT 0,
     image_analysis_count INTEGER DEFAULT 0,
+    image_generation_count INTEGER DEFAULT 0,
     last_reset_date DATE DEFAULT CURRENT_DATE,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
@@ -114,9 +115,34 @@ CREATE INDEX IF NOT EXISTS idx_subscriptions_token ON subscriptions(purchase_tok
 CREATE TABLE IF NOT EXISTS usage_events (
     id SERIAL PRIMARY KEY,
     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    event_type VARCHAR(20) NOT NULL CHECK (event_type IN ('chat', 'image')),
+    event_type VARCHAR(30) NOT NULL CHECK (event_type IN ('chat', 'image', 'image_analysis', 'image_generation')),
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
 
 CREATE INDEX IF NOT EXISTS idx_usage_events_user_type_time ON usage_events(user_id, event_type, created_at DESC);
+
+-- 8. Gift / Redeem Codes Table (Phase 9: Redeem Code feature)
+CREATE TABLE IF NOT EXISTS gift_codes (
+    id SERIAL PRIMARY KEY,
+    code VARCHAR(50) UNIQUE NOT NULL,
+    plan_id VARCHAR(50) NOT NULL DEFAULT 'BUY_MONTH',
+    duration_days INTEGER NOT NULL DEFAULT 30,
+    max_uses INTEGER NOT NULL DEFAULT 100,
+    used_count INTEGER NOT NULL DEFAULT 0,
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    expires_at TIMESTAMP WITH TIME ZONE,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_gift_codes_code ON gift_codes(code);
+
+CREATE TABLE IF NOT EXISTS gift_code_redemptions (
+    id SERIAL PRIMARY KEY,
+    code_id INTEGER NOT NULL REFERENCES gift_codes(id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    redeemed_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(code_id, user_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_gift_redemptions_user_code ON gift_code_redemptions(user_id, code_id);
 

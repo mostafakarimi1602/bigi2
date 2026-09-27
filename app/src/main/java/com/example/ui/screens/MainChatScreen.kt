@@ -62,6 +62,8 @@ import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Menu
@@ -69,6 +71,8 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.WorkspacePremium
+import androidx.compose.material3.AlertDialog
+import com.example.util.ImageSaver
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -171,7 +175,9 @@ fun MainChatScreen(
     onDeleteConversation: (Int) -> Unit = {},
     onRefreshConversations: () -> Unit = {},
     chatRemaining: Int = 100,
-    imageRemaining: Int = 6,
+    imageAnalysisRemaining: Int = 8,
+    imageGenerationRemaining: Int = 8,
+    imageRemaining: Int = 8,
     planName: String = "FREE",
     isSubscribed: Boolean = false,
     currentBaseUrl: String = "https://bigi-gpt.onrender.com/",
@@ -186,10 +192,11 @@ fun MainChatScreen(
 
     val isPaid = !planName.equals("FREE", ignoreCase = true) || isSubscribed
     val isChatQuotaExhausted = !isPaid && chatRemaining <= 0
-    val isImageQuotaExhausted = !isPaid && imageRemaining <= 0
+    val isImageAnalysisQuotaExhausted = !isPaid && imageAnalysisRemaining <= 0
+    val isImageGenerationQuotaExhausted = !isPaid && imageGenerationRemaining <= 0
+    val isImageQuotaExhausted = isImageAnalysisQuotaExhausted
 
     val quotaExhaustedMessage = "سهمیه شما تمام شده است لطفا به Pro ارتقا دهید."
-    val imageQuotaExhaustedMessage = "سهمیه تصویر شما تمام شده است لطفا به Pro ارتقا دهید."
     var quotaTimerJob by remember { mutableStateOf<Job?>(null) }
     var quotaUpgradeNavigationPending by remember { mutableStateOf(false) }
 
@@ -197,22 +204,6 @@ fun MainChatScreen(
         if (!quotaUpgradeNavigationPending) {
             quotaUpgradeNavigationPending = true
             Toast.makeText(context, quotaExhaustedMessage, Toast.LENGTH_SHORT).show()
-            quotaTimerJob?.cancel()
-            quotaTimerJob = scope.launch {
-                try {
-                    delay(3000L)
-                    onOpenSubscription()
-                } finally {
-                    quotaUpgradeNavigationPending = false
-                }
-            }
-        }
-    }
-
-    val handleImageQuotaExhaustion: () -> Unit = {
-        if (!quotaUpgradeNavigationPending) {
-            quotaUpgradeNavigationPending = true
-            Toast.makeText(context, imageQuotaExhaustedMessage, Toast.LENGTH_SHORT).show()
             quotaTimerJob?.cancel()
             quotaTimerJob = scope.launch {
                 try {
@@ -527,19 +518,19 @@ fun MainChatScreen(
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Icon(
                                             imageVector = Icons.Default.Chat,
-                                            contentDescription = "پیام‌ها",
+                                            contentDescription = "پیام‌های باقی‌مانده",
                                             tint = CyberCyan,
                                             modifier = Modifier.size(15.dp)
                                         )
                                         Spacer(modifier = Modifier.width(6.dp))
                                         Text(
-                                            text = "پیام‌ها",
+                                            text = "پیام‌های باقی‌مانده",
                                             fontSize = 12.sp,
                                             color = TextSecondaryDark
                                         )
                                     }
                                     Text(
-                                        text = "$chatRemaining باقیمانده",
+                                        text = if (isPaid) "نامحدود" else "$chatRemaining باقیمانده",
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = CyberCyan,
@@ -549,7 +540,7 @@ fun MainChatScreen(
 
                                 Spacer(modifier = Modifier.height(6.dp))
 
-                                // Image remaining row
+                                // Image Analysis remaining row
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -558,23 +549,54 @@ fun MainChatScreen(
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Icon(
                                             imageVector = Icons.Default.Image,
-                                            contentDescription = "تحلیل تصویر",
-                                            tint = Color(0xFFFACC15),
+                                            contentDescription = "تحلیل تصاویر باقی‌مانده",
+                                            tint = Color(0xFF38BDF8),
                                             modifier = Modifier.size(15.dp)
                                         )
                                         Spacer(modifier = Modifier.width(6.dp))
                                         Text(
-                                            text = "تحلیل تصویر",
+                                            text = "تحلیل تصاویر باقی‌مانده",
                                             fontSize = 12.sp,
                                             color = TextSecondaryDark
                                         )
                                     }
                                     Text(
-                                        text = "$imageRemaining باقیمانده",
+                                        text = if (isPaid) "نامحدود" else "$imageAnalysisRemaining باقیمانده",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color(0xFF38BDF8),
+                                        modifier = Modifier.testTag("top_bar_remaining_analysis_counter")
+                                    )
+                                }
+
+                                Spacer(modifier = Modifier.height(6.dp))
+
+                                // Image Generation remaining row
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(
+                                            imageVector = Icons.Default.AutoAwesome,
+                                            contentDescription = "تولید تصاویر باقی‌مانده",
+                                            tint = Color(0xFFFACC15),
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = "تولید تصاویر باقی‌مانده",
+                                            fontSize = 12.sp,
+                                            color = TextSecondaryDark
+                                        )
+                                    }
+                                    Text(
+                                        text = if (isPaid) "نامحدود" else "$imageGenerationRemaining باقیمانده",
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = Color(0xFFFACC15),
-                                        modifier = Modifier.testTag("top_bar_remaining_image_counter")
+                                        modifier = Modifier.testTag("top_bar_remaining_generation_counter")
                                     )
                                 }
                             }
@@ -822,7 +844,7 @@ fun MainChatScreen(
                                 // Attach Image Button (Gallery / Vision)
                                 IconButton(
                                     onClick = {
-                                        if (isImageQuotaExhausted) {
+                                        if (isImageAnalysisQuotaExhausted) {
                                             handleQuotaExhaustion()
                                         } else if (!isSending) {
                                             photoPickerLauncher.launch(
@@ -837,9 +859,9 @@ fun MainChatScreen(
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Image,
-                                        contentDescription = if (isImageQuotaExhausted) quotaExhaustedMessage else "Attach Image",
+                                        contentDescription = if (isImageAnalysisQuotaExhausted) quotaExhaustedMessage else "Attach Image",
                                         tint = when {
-                                            isImageQuotaExhausted -> Color(0xFF64748B)
+                                            isImageAnalysisQuotaExhausted -> Color(0xFF64748B)
                                             attachedImageUri != null -> CyberCyan
                                             else -> Color.Gray
                                         },
@@ -851,8 +873,8 @@ fun MainChatScreen(
                                 IconButton(
                                     onClick = {
                                         if (isSending) return@IconButton
-                                        if (isImageQuotaExhausted) {
-                                            handleImageQuotaExhaustion()
+                                        if (isImageGenerationQuotaExhausted) {
+                                            handleQuotaExhaustion()
                                             return@IconButton
                                         }
                                         if (inputText.isBlank()) {
@@ -868,9 +890,9 @@ fun MainChatScreen(
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.AutoAwesome,
-                                        contentDescription = if (isImageQuotaExhausted) imageQuotaExhaustedMessage else "تولید تصویر با هوش مصنوعی",
+                                        contentDescription = if (isImageGenerationQuotaExhausted) quotaExhaustedMessage else "تولید تصویر با هوش مصنوعی",
                                         tint = when {
-                                            isImageQuotaExhausted -> Color(0xFF64748B)
+                                            isImageGenerationQuotaExhausted -> Color(0xFF64748B)
                                             inputText.isNotBlank() -> Color(0xFFFACC15)
                                             else -> CyberCyan.copy(alpha = 0.85f)
                                         },
@@ -882,7 +904,7 @@ fun MainChatScreen(
 
                                 // Text Input
                                 val placeholderText = when {
-                                    attachedImageUri != null && isImageQuotaExhausted -> quotaExhaustedMessage
+                                    attachedImageUri != null && isImageAnalysisQuotaExhausted -> quotaExhaustedMessage
                                     attachedImageUri != null -> "سوال درباره این تصویر..."
                                     isChatQuotaExhausted -> quotaExhaustedMessage
                                     else -> "از BIGI GPT بپرسید..."
@@ -922,7 +944,7 @@ fun MainChatScreen(
 
                                 // Send Button
                                 val isQuotaExhaustedForSend = when {
-                                    attachedImageUri != null -> isImageQuotaExhausted
+                                    attachedImageUri != null -> isImageAnalysisQuotaExhausted
                                     else -> isChatQuotaExhausted
                                 }
                                 val hasContentToSend = attachedImageUri != null || inputText.isNotBlank()
@@ -1074,6 +1096,10 @@ fun MainChatScreen(
                                         val clip = ClipData.newPlainText("BIGI GPT Message", msg.text)
                                         clipboard.setPrimaryClip(clip)
                                         Toast.makeText(context, "پیام کپی شد", Toast.LENGTH_SHORT).show()
+                                    },
+                                    onEditImage = { editPrompt ->
+                                        onInputTextChange(editPrompt)
+                                        onGenerateImage()
                                     }
                                 )
                             }
@@ -1323,9 +1349,132 @@ fun ChatEmptyState(
 @Composable
 fun ChatMessageItem(
     message: UiChatMessage,
-    onCopy: () -> Unit
+    onCopy: () -> Unit,
+    onEditImage: (String) -> Unit = {}
 ) {
     val isUser = message.sender == MessageSender.USER
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var showEditDialog by remember { mutableStateOf(false) }
+    var editPromptInput by remember { mutableStateOf("") }
+    var isSavingImage by remember { mutableStateOf(false) }
+
+    val generatedBitmap = remember(message.generatedImageBase64, message.imageUrl) {
+        val b64 = message.generatedImageBase64 ?: if (message.imageUrl?.startsWith("data:") == true) message.imageUrl else null
+        if (b64 != null) decodeBase64ToBitmap(b64) else null
+    }
+    val hasImage = generatedBitmap != null || !message.imageUrl.isNullOrBlank() || message.localImageUri != null
+
+    if (showEditDialog) {
+        AlertDialog(
+            onDismissRequest = { showEditDialog = false },
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Default.Edit,
+                        contentDescription = "ویرایش تصویر",
+                        tint = CyberCyan,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "ویرایش هوشمند تصویر",
+                        color = Color.White,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            },
+            text = {
+                Column {
+                    Text(
+                        text = "درخواست تغییرات مورد نظر خود را بنویسید (مثلاً تغییر پس‌زمینه، تغییر رنگ‌ها، سبک یا نورپردازی). نسخه اصلی تصویر محفوظ خواهد ماند.",
+                        color = TextSecondaryDark,
+                        fontSize = 12.5.sp,
+                        lineHeight = 18.sp
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    // Quick suggestion chips
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf("تغییر پس‌زمینه", "تغییر رنگ‌ها", "نورپردازی سینمایی", "سبک نئونی", "افزودن شیء").forEach { chip ->
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = CyberCyan.copy(alpha = 0.12f),
+                                border = BorderStroke(0.8.dp, CyberCyan.copy(alpha = 0.35f)),
+                                modifier = Modifier.clickable {
+                                    editPromptInput = if (editPromptInput.isBlank()) chip else "$editPromptInput، $chip"
+                                }
+                            ) {
+                                Text(
+                                    text = chip,
+                                    color = CyberCyan,
+                                    fontSize = 11.5.sp,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    OutlinedTextField(
+                        value = editPromptInput,
+                        onValueChange = { editPromptInput = it },
+                        placeholder = {
+                            Text(
+                                text = "تغییرات مورد نظر را اینجا بنویسید...",
+                                color = Color.Gray,
+                                fontSize = 12.5.sp
+                            )
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 90.dp),
+                        shape = RoundedCornerShape(10.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = CyberCyan,
+                            unfocusedBorderColor = Color(0xFF334155),
+                            focusedTextColor = Color.White,
+                            unfocusedTextColor = Color.White,
+                            focusedContainerColor = DeepSpaceNavy,
+                            unfocusedContainerColor = DeepSpaceNavy
+                        )
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val prompt = editPromptInput.trim()
+                        if (prompt.isNotBlank()) {
+                            showEditDialog = false
+                            onEditImage("ویرایش تصویر: $prompt")
+                            editPromptInput = ""
+                        } else {
+                            Toast.makeText(context, "لطفاً توضیحات تغییرات را وارد کنید.", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = CyberCyan, contentColor = Color(0xFF030712)),
+                    shape = RoundedCornerShape(8.dp)
+                ) {
+                    Text("اعمال ویرایش", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showEditDialog = false }) {
+                    Text("انصراف", color = Color.Gray, fontSize = 13.sp)
+                }
+            },
+            containerColor = CardNavy,
+            shape = RoundedCornerShape(16.dp)
+        )
+    }
 
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -1386,11 +1535,6 @@ fun ChatMessageItem(
                 }
 
                 // AI Generated image display
-                val generatedBitmap = remember(message.generatedImageBase64, message.imageUrl) {
-                    val b64 = message.generatedImageBase64 ?: if (message.imageUrl?.startsWith("data:") == true) message.imageUrl else null
-                    if (b64 != null) decodeBase64ToBitmap(b64) else null
-                }
-
                 if (generatedBitmap != null) {
                     Box(
                         modifier = Modifier
@@ -1427,31 +1571,95 @@ fun ChatMessageItem(
                     Spacer(modifier = Modifier.height(8.dp))
                 }
 
-                // Model badge if available on AI message
-                if (!isUser && !message.modelBadge.isNullOrBlank()) {
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = CyberCyan.copy(alpha = 0.12f),
-                        border = BorderStroke(0.8.dp, CyberCyan.copy(alpha = 0.35f)),
-                        modifier = Modifier.padding(bottom = 6.dp)
+                // Image Actions Row (Download and Edit) - available on any image
+                if (hasImage) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                        // Download Image Button
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = Color(0xFF0F2038),
+                            border = BorderStroke(1.dp, CyberCyan.copy(alpha = 0.4f)),
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable(enabled = !isSavingImage) {
+                                    isSavingImage = true
+                                    scope.launch {
+                                        try {
+                                            ImageSaver.saveImage(
+                                                context = context,
+                                                bitmap = generatedBitmap,
+                                                base64Data = message.generatedImageBase64 ?: message.imageUrl
+                                            )
+                                        } finally {
+                                            isSavingImage = false
+                                        }
+                                    }
+                                }
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.AutoAwesome,
-                                contentDescription = null,
-                                tint = CyberCyan,
-                                modifier = Modifier.size(11.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = message.modelBadge.substringAfterLast("/"),
-                                fontSize = 10.5.sp,
-                                color = CyberCyan,
-                                fontWeight = FontWeight.Medium
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (isSavingImage) {
+                                    CircularProgressIndicator(
+                                        color = CyberCyan,
+                                        modifier = Modifier.size(14.dp),
+                                        strokeWidth = 2.dp
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Default.Download,
+                                        contentDescription = "دانلود تصویر",
+                                        tint = CyberCyan,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "دانلود",
+                                    fontSize = 12.sp,
+                                    color = CyberCyan,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                        }
+
+                        // Edit Image Button
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = Color(0xFF1E1B4B).copy(alpha = 0.7f),
+                            border = BorderStroke(1.dp, Color(0xFF818CF8).copy(alpha = 0.4f)),
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable {
+                                    showEditDialog = true
+                                }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Edit,
+                                    contentDescription = "ویرایش تصویر",
+                                    tint = Color(0xFFA5B4FC),
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "ویرایش",
+                                    fontSize = 12.sp,
+                                    color = Color(0xFFA5B4FC),
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
                         }
                     }
                 }

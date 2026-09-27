@@ -145,6 +145,8 @@ fun AppNavigation(
                         onDeleteConversation = { chatViewModel.deleteConversation(it) },
                         onRefreshConversations = { chatViewModel.loadConversations() },
                         chatRemaining = currentStatus?.effectiveChatRemaining ?: subState.chatRemaining,
+                        imageAnalysisRemaining = currentStatus?.effectiveImageAnalysisRemaining ?: subState.imageAnalysisRemaining,
+                        imageGenerationRemaining = currentStatus?.effectiveImageGenerationRemaining ?: subState.imageGenerationRemaining,
                         imageRemaining = currentStatus?.effectiveImageRemaining ?: subState.imageRemaining,
                         planName = planName,
                         isSubscribed = isSubscribed,

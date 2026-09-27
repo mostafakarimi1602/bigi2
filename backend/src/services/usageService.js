@@ -4,25 +4,50 @@ function getChatLimit() {
   return parseInt(process.env.FREE_DAILY_CHAT_LIMIT, 10) || 100;
 }
 
+function getImageAnalysisLimit() {
+  return parseInt(process.env.FREE_DAILY_IMAGE_ANALYSIS_LIMIT, 10) || 8;
+}
+
+function getImageGenerationLimit() {
+  return parseInt(process.env.FREE_DAILY_IMAGE_GENERATION_LIMIT, 10) || 8;
+}
+
 function getImageLimit() {
-  return parseInt(process.env.FREE_DAILY_IMAGE_LIMIT, 10) || 6;
+  return parseInt(process.env.FREE_DAILY_IMAGE_LIMIT, 10) || 8;
+}
+
+function normalizeType(type) {
+  if (!type) return 'chat';
+  const t = String(type).toLowerCase();
+  if (t === 'image_generation' || t === 'generation' || t === 'generate') return 'image_generation';
+  if (t === 'image_analysis' || t === 'analysis' || t === 'vision' || t === 'image') return 'image_analysis';
+  return 'chat';
+}
+
+function getLimitForType(normalizedType) {
+  if (normalizedType === 'image_generation') return getImageGenerationLimit();
+  if (normalizedType === 'image_analysis') return getImageAnalysisLimit();
+  return getChatLimit();
 }
 
 // In-flight concurrency tracking to prevent race conditions across simultaneous requests
 const inFlightRequests = new Map();
 
 function getInFlightCount(userId, type = 'chat') {
-  return inFlightRequests.get(`${userId}_${type}`) || 0;
+  const norm = normalizeType(type);
+  return inFlightRequests.get(`${userId}_${norm}`) || 0;
 }
 
 function addInFlight(userId, type = 'chat') {
-  const key = `${userId}_${type}`;
+  const norm = normalizeType(type);
+  const key = `${userId}_${norm}`;
   const current = inFlightRequests.get(key) || 0;
   inFlightRequests.set(key, current + 1);
 }
 
 function releaseInFlight(userId, type = 'chat') {
-  const key = `${userId}_${type}`;
+  const norm = normalizeType(type);
+  const key = `${userId}_${norm}`;
   const current = inFlightRequests.get(key) || 0;
   if (current <= 1) {
     inFlightRequests.delete(key);
@@ -31,37 +56,53 @@ function releaseInFlight(userId, type = 'chat') {
   }
 }
 
+function cancelUsageReservation(userId, type = 'chat') {
+  releaseInFlight(userId, type);
+}
+
 /**
- * Checks if user is eligible to send a chat or image request.
+ * Checks if user is eligible to send a chat, image analysis, or image generation request.
  * Atomically checks rolling 24h & today's usage from DB and takes in-flight requests into account.
  */
 async function checkLimit(userId, type = 'chat') {
   const uid = Number(userId);
-  const limit = type === 'image' ? getImageLimit() : getChatLimit();
+  const norm = normalizeType(type);
+  const limit = getLimitForType(norm);
 
-  const rollingCount = await db.getRollingUsageCount(uid, type, 24);
+  const rollingCount = await db.getRollingUsageCount(uid, norm, 24);
   const usage = await db.getOrResetDailyUsage(uid);
-  const dailyCount = type === 'image' ? (usage ? usage.image_analysis_count || 0 : 0) : (usage ? usage.chat_count || 0 : 0);
+
+  let dailyCount = 0;
+  if (norm === 'image_generation') {
+    dailyCount = usage ? (usage.image_generation_count || 0) : 0;
+  } else if (norm === 'image_analysis') {
+    dailyCount = usage ? (usage.image_analysis_count || 0) : 0;
+  } else {
+    dailyCount = usage ? (usage.chat_count || 0) : 0;
+  }
+
   const usedCount = Math.max(dailyCount, rollingCount);
-  const inFlight = getInFlightCount(uid, type);
+  const inFlight = getInFlightCount(uid, norm);
 
   if ((usedCount + inFlight) >= limit) {
     return {
       allowed: false,
       currentCount: usedCount,
       remaining: Math.max(0, limit - usedCount),
-      limit
+      limit,
+      type: norm
     };
   }
 
   // Atomically track in-flight to prevent race condition
-  addInFlight(uid, type);
+  addInFlight(uid, norm);
 
   return {
     allowed: true,
     currentCount: usedCount,
     remaining: Math.max(0, limit - (usedCount + inFlight + 1)),
-    limit
+    limit,
+    type: norm
   };
 }
 
@@ -72,28 +113,43 @@ async function checkLimit(userId, type = 'chat') {
  */
 async function recordSuccessUsage(userId, type = 'chat') {
   const uid = Number(userId);
+  const norm = normalizeType(type);
   try {
-    const updated = await db.incrementDailyUsage(uid, type);
+    const updated = await db.incrementDailyUsage(uid, norm);
     const chatLimit = getChatLimit();
-    const imageLimit = getImageLimit();
+    const imageAnalysisLimit = getImageAnalysisLimit();
+    const imageGenerationLimit = getImageGenerationLimit();
 
     const rollingChat = await db.getRollingUsageCount(uid, 'chat', 24);
-    const rollingImage = await db.getRollingUsageCount(uid, 'image', 24);
+    const rollingAnalysis = await db.getRollingUsageCount(uid, 'image_analysis', 24);
+    const rollingGeneration = await db.getRollingUsageCount(uid, 'image_generation', 24);
 
     const chatCount = Math.max(updated ? (updated.chat_count || 0) : 0, rollingChat);
-    const imageCount = Math.max(updated ? (updated.image_analysis_count || 0) : 0, rollingImage);
+    const analysisCount = Math.max(updated ? (updated.image_analysis_count || 0) : 0, rollingAnalysis);
+    const generationCount = Math.max(updated ? (updated.image_generation_count || 0) : 0, rollingGeneration);
+
+    const chatRemaining = Math.max(0, chatLimit - chatCount);
+    const imageAnalysisRemaining = Math.max(0, imageAnalysisLimit - analysisCount);
+    const imageGenerationRemaining = Math.max(0, imageGenerationLimit - generationCount);
 
     return {
       plan: 'FREE',
-      chatRemaining: Math.max(0, chatLimit - chatCount),
+      chatRemaining,
       chatUsed: chatCount,
       chatLimit,
-      imageRemaining: Math.max(0, imageLimit - imageCount),
-      imageUsed: imageCount,
-      imageLimit
+      imageAnalysisRemaining,
+      imageAnalysisUsed: analysisCount,
+      imageAnalysisLimit,
+      imageGenerationRemaining,
+      imageGenerationUsed: generationCount,
+      imageGenerationLimit,
+      // Backward compatibility fields
+      imageRemaining: norm === 'image_generation' ? imageGenerationRemaining : imageAnalysisRemaining,
+      imageUsed: norm === 'image_generation' ? generationCount : analysisCount,
+      imageLimit: norm === 'image_generation' ? imageGenerationLimit : imageAnalysisLimit
     };
   } finally {
-    releaseInFlight(uid, type);
+    releaseInFlight(uid, norm);
   }
 }
 
@@ -103,48 +159,78 @@ async function recordSuccessUsage(userId, type = 'chat') {
 async function getRemaining(userId) {
   const uid = Number(userId);
   const chatLimit = getChatLimit();
-  const imageLimit = getImageLimit();
+  const imageAnalysisLimit = getImageAnalysisLimit();
+  const imageGenerationLimit = getImageGenerationLimit();
+
   const usage = await db.getOrResetDailyUsage(uid);
   const rollingChat = await db.getRollingUsageCount(uid, 'chat', 24);
-  const rollingImage = await db.getRollingUsageCount(uid, 'image', 24);
+  const rollingAnalysis = await db.getRollingUsageCount(uid, 'image_analysis', 24);
+  const rollingGeneration = await db.getRollingUsageCount(uid, 'image_generation', 24);
 
   const dailyChat = usage ? (usage.chat_count || 0) : 0;
-  const dailyImage = usage ? (usage.image_analysis_count || 0) : 0;
+  const dailyAnalysis = usage ? (usage.image_analysis_count || 0) : 0;
+  const dailyGeneration = usage ? (usage.image_generation_count || 0) : 0;
 
   const chatUsed = Math.max(dailyChat, rollingChat);
-  const imageUsed = Math.max(dailyImage, rollingImage);
+  const analysisUsed = Math.max(dailyAnalysis, rollingAnalysis);
+  const generationUsed = Math.max(dailyGeneration, rollingGeneration);
 
   const oldestChatEvent = await db.getOldestUsageEventInWindow(uid, 'chat', 24);
-  const oldestImageEvent = await db.getOldestUsageEventInWindow(uid, 'image', 24);
+  const oldestAnalysisEvent = await db.getOldestUsageEventInWindow(uid, 'image_analysis', 24);
+  const oldestGenerationEvent = await db.getOldestUsageEventInWindow(uid, 'image_generation', 24);
 
   const nextChatAvailableAt = oldestChatEvent
     ? new Date(new Date(oldestChatEvent).getTime() + 24 * 60 * 60 * 1000).toISOString()
     : null;
-  const nextImageAvailableAt = oldestImageEvent
-    ? new Date(new Date(oldestImageEvent).getTime() + 24 * 60 * 60 * 1000).toISOString()
+  const nextAnalysisAvailableAt = oldestAnalysisEvent
+    ? new Date(new Date(oldestAnalysisEvent).getTime() + 24 * 60 * 60 * 1000).toISOString()
+    : null;
+  const nextGenerationAvailableAt = oldestGenerationEvent
+    ? new Date(new Date(oldestGenerationEvent).getTime() + 24 * 60 * 60 * 1000).toISOString()
     : null;
 
+  const chatRemaining = Math.max(0, chatLimit - chatUsed);
+  const imageAnalysisRemaining = Math.max(0, imageAnalysisLimit - analysisUsed);
+  const imageGenerationRemaining = Math.max(0, imageGenerationLimit - generationUsed);
+
   return {
-    chatRemaining: Math.max(0, chatLimit - chatUsed),
+    chatRemaining,
     chatUsed,
     chatLimit,
-    imageRemaining: Math.max(0, imageLimit - imageUsed),
-    imageUsed,
-    imageLimit,
+    imageAnalysisRemaining,
+    imageAnalysisUsed: analysisUsed,
+    imageAnalysisLimit,
+    imageGenerationRemaining,
+    imageGenerationUsed: generationUsed,
+    imageGenerationLimit,
+    // Legacy compatibility fields
+    imageRemaining: imageAnalysisRemaining,
+    imageUsed: analysisUsed,
+    imageLimit: imageAnalysisLimit,
     chatCount: chatUsed,
-    imageCount: imageUsed,
+    imageCount: analysisUsed,
     nextChatAvailableAt,
-    nextImageAvailableAt
+    nextImageAvailableAt: nextAnalysisAvailableAt,
+    nextAnalysisAvailableAt,
+    nextGenerationAvailableAt
   };
 }
 
-// Backward-compatible wrappers for existing middleware
+// Backward-compatible wrappers
 async function checkAndReserveChat(userId) {
   return checkLimit(userId, 'chat');
 }
 
 async function checkAndReserveImage(userId) {
-  return checkLimit(userId, 'image');
+  return checkLimit(userId, 'image_analysis');
+}
+
+async function checkAndReserveImageAnalysis(userId) {
+  return checkLimit(userId, 'image_analysis');
+}
+
+async function checkAndReserveImageGeneration(userId) {
+  return checkLimit(userId, 'image_generation');
 }
 
 async function incrementChat(userId) {
@@ -152,7 +238,15 @@ async function incrementChat(userId) {
 }
 
 async function incrementImage(userId) {
-  return recordSuccessUsage(userId, 'image');
+  return recordSuccessUsage(userId, 'image_analysis');
+}
+
+async function incrementImageAnalysis(userId) {
+  return recordSuccessUsage(userId, 'image_analysis');
+}
+
+async function incrementImageGeneration(userId) {
+  return recordSuccessUsage(userId, 'image_generation');
 }
 
 async function getOrCreateAndResetUsage(userId) {
@@ -161,22 +255,33 @@ async function getOrCreateAndResetUsage(userId) {
   return {
     user_id: uid,
     chat_count: remaining.chatCount,
-    image_analysis_count: remaining.imageCount,
+    image_analysis_count: remaining.imageAnalysisUsed,
+    image_generation_count: remaining.imageGenerationUsed,
     chat_remaining: remaining.chatRemaining,
-    image_remaining: remaining.imageRemaining
+    image_remaining: remaining.imageRemaining,
+    image_analysis_remaining: remaining.imageAnalysisRemaining,
+    image_generation_remaining: remaining.imageGenerationRemaining
   };
 }
 
 module.exports = {
   getChatLimit,
+  getImageAnalysisLimit,
+  getImageGenerationLimit,
   getImageLimit,
   checkLimit,
   releaseInFlight,
+  cancelUsageReservation,
   recordSuccessUsage,
   getRemaining,
   checkAndReserveChat,
   checkAndReserveImage,
+  checkAndReserveImageAnalysis,
+  checkAndReserveImageGeneration,
   incrementChat,
   incrementImage,
+  incrementImageAnalysis,
+  incrementImageGeneration,
   getOrCreateAndResetUsage
 };
+

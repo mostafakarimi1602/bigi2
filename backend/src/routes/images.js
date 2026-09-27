@@ -1,8 +1,13 @@
 const express = require('express');
 const { db } = require('../config/db');
 const { authenticateToken } = require('../middleware/auth');
-const { checkImageLimit, recordImageUsage } = require('../middleware/usageLimitMiddleware');
-const { cancelUsageReservation } = require('../services/usageService');
+const {
+  checkImageAnalysisLimit,
+  checkImageGenerationLimit,
+  recordImageAnalysisUsage,
+  recordImageGenerationUsage,
+  cancelUsageReservation
+} = require('../middleware/usageLimitMiddleware');
 const { analyzeImageWithGroq } = require('../services/groqService');
 const { generateImagePrompt } = require('../services/imagePromptService');
 const { generateImage } = require('../services/cloudflareImageService');
@@ -15,9 +20,9 @@ const MAX_CHAT_MESSAGE_LENGTH = parseInt(process.env.MAX_CHAT_MESSAGE_LENGTH, 10
 
 /**
  * POST /api/images/analyze
- * Analyzes an uploaded or base64 image
+ * Analyzes an uploaded or base64 image (independent Image Analysis quota: 8 / 24h)
  */
-router.post('/analyze', authenticateToken, checkImageLimit, async (req, res) => {
+router.post('/analyze', authenticateToken, checkImageAnalysisLimit, async (req, res) => {
   const userId = req.user.id;
   try {
     const { image_base64, mime_type, prompt, conversation_id, chat_id } = req.body;
@@ -107,11 +112,11 @@ router.post('/analyze', authenticateToken, checkImageLimit, async (req, res) => 
         prompt: userPrompt
       });
     } catch (aiErr) {
-      cancelUsageReservation(userId, 'image');
+      cancelUsageReservation(userId, 'image_analysis');
       throw aiErr;
     }
 
-    // Save AI response to DB
+    // Save AI response to DB (without model name appended)
     try {
       await db.saveMessage({
         conversation_id: effectiveConvId,
@@ -129,8 +134,8 @@ router.post('/analyze', authenticateToken, checkImageLimit, async (req, res) => 
       console.warn('Could not save vision AI response in images route:', dbErr.message);
     }
 
-    // Record daily image usage
-    const usageStats = await recordImageUsage(userId, req.isUnlimited);
+    // Record daily image analysis usage
+    const usageStats = await recordImageAnalysisUsage(userId, req.isUnlimited);
 
     return res.json({
       success: true,
@@ -142,11 +147,12 @@ router.post('/analyze', authenticateToken, checkImageLimit, async (req, res) => 
       },
       analysis: result.text,
       reply: result.text,
-      model: result.model,
       chatRemaining: usageStats ? usageStats.chatRemaining : 100,
       chat_remaining: usageStats ? usageStats.chatRemaining : 100,
-      imageRemaining: usageStats ? usageStats.imageRemaining : 5,
-      image_remaining: usageStats ? usageStats.imageRemaining : 5,
+      imageAnalysisRemaining: usageStats ? usageStats.imageAnalysisRemaining : 8,
+      imageGenerationRemaining: usageStats ? usageStats.imageGenerationRemaining : 8,
+      imageRemaining: usageStats ? usageStats.imageAnalysisRemaining : 8,
+      image_remaining: usageStats ? usageStats.imageAnalysisRemaining : 8,
       usage: usageStats || null,
       conversation_id: effectiveConvId,
       chat_id: effectiveConvId,
@@ -154,7 +160,7 @@ router.post('/analyze', authenticateToken, checkImageLimit, async (req, res) => 
     });
   } catch (error) {
     if (req.usageChecked) {
-      cancelUsageReservation(req.user && req.user.id, 'image');
+      cancelUsageReservation(req.user && req.user.id, 'image_analysis');
     }
     console.error('Image analysis error:', error);
     const statusCode = error.statusCode || 500;
@@ -167,16 +173,16 @@ router.post('/analyze', authenticateToken, checkImageLimit, async (req, res) => 
 
 /**
  * POST /api/images/generate
- * Generates an image using Groq prompt engineering + Cloudflare Workers AI
+ * Generates an image using Groq prompt engineering + Cloudflare Workers AI (independent Image Generation quota: 8 / 24h)
  */
-router.post('/generate', authenticateToken, checkImageLimit, async (req, res) => {
+router.post('/generate', authenticateToken, checkImageGenerationLimit, async (req, res) => {
   const userId = req.user.id;
   try {
     const { prompt, options, conversation_id, chat_id } = req.body;
 
     if (!prompt || typeof prompt !== 'string' || prompt.trim() === '') {
       if (req.usageChecked) {
-        cancelUsageReservation(userId, 'image');
+        cancelUsageReservation(userId, 'image_generation');
       }
       return res.status(400).json({
         success: false,
@@ -186,7 +192,7 @@ router.post('/generate', authenticateToken, checkImageLimit, async (req, res) =>
 
     const trimmedPrompt = prompt.trim();
 
-    // 1. Resolve or auto-create conversation so history includes this generation
+    // 1. Resolve or auto-create conversation
     const rawConvId = conversation_id || chat_id;
     let effectiveConvId = rawConvId ? Number(rawConvId) : null;
     try {
@@ -216,12 +222,12 @@ router.post('/generate', authenticateToken, checkImageLimit, async (req, res) =>
       console.warn('Could not save user image prompt message to DB:', dbErr.message);
     }
 
-    // 3. Transform user's natural prompt (Persian, English, etc.) into a professional English prompt with Groq
+    // 3. Transform user's natural prompt into a professional English prompt with Groq (preserves all Section 2 details)
     const promptResult = await generateImagePrompt(trimmedPrompt, { isExplicit: true });
 
     if (!promptResult.isImageRequest) {
       if (req.usageChecked) {
-        cancelUsageReservation(userId, 'image');
+        cancelUsageReservation(userId, 'image_generation');
       }
       return res.status(400).json({
         success: false,
@@ -237,7 +243,7 @@ router.post('/generate', authenticateToken, checkImageLimit, async (req, res) =>
       imageResult = await generateImage(englishPrompt, options);
     } catch (cfErr) {
       if (req.usageChecked) {
-        cancelUsageReservation(userId, 'image');
+        cancelUsageReservation(userId, 'image_generation');
       }
       throw cfErr;
     }
@@ -256,7 +262,7 @@ router.post('/generate', authenticateToken, checkImageLimit, async (req, res) =>
       console.warn('Could not save generated image record to DB:', imgDbErr.message);
     }
 
-    // 6. Save AI generated image message to conversation history
+    // 6. Save AI generated image message to conversation history (NO MODEL NAME displayed in content per Section 8)
     try {
       const dataUri = `data:${imageResult.mime_type};base64,${imageResult.image_base64}`;
       await db.saveMessage({
@@ -265,7 +271,7 @@ router.post('/generate', authenticateToken, checkImageLimit, async (req, res) =>
         user_id: userId,
         sender: 'assistant',
         role: 'assistant',
-        content: `تصویر تولید شده با هوش مصنوعی برای: "${trimmedPrompt}"\n\nمدل: ${imageResult.model_used}`,
+        content: `تصویر تولید شده برای: "${trimmedPrompt}"`,
         image_url: dataUri
       });
       if (effectiveConvId) {
@@ -276,7 +282,7 @@ router.post('/generate', authenticateToken, checkImageLimit, async (req, res) =>
     }
 
     // 7. Record image generation usage against user's daily quota
-    const usageStats = await recordImageUsage(userId, req.isUnlimited);
+    const usageStats = await recordImageGenerationUsage(userId, req.isUnlimited);
 
     return res.json({
       success: true,
@@ -285,20 +291,21 @@ router.post('/generate', authenticateToken, checkImageLimit, async (req, res) =>
       revised_prompt: englishPrompt,
       image_base64: imageResult.image_base64,
       mime_type: imageResult.mime_type,
-      model_used: imageResult.model_used,
       image_saved: imageSaved,
       conversation_id: effectiveConvId,
       chat_id: effectiveConvId,
       chatRemaining: usageStats ? usageStats.chatRemaining : 100,
       chat_remaining: usageStats ? usageStats.chatRemaining : 100,
-      imageRemaining: usageStats ? usageStats.imageRemaining : 5,
-      image_remaining: usageStats ? usageStats.imageRemaining : 5,
+      imageAnalysisRemaining: usageStats ? usageStats.imageAnalysisRemaining : 8,
+      imageGenerationRemaining: usageStats ? usageStats.imageGenerationRemaining : 8,
+      imageRemaining: usageStats ? usageStats.imageGenerationRemaining : 8,
+      image_remaining: usageStats ? usageStats.imageGenerationRemaining : 8,
       usage: usageStats || null,
       created_at: new Date().toISOString()
     });
   } catch (error) {
     if (req.usageChecked) {
-      cancelUsageReservation(req.user && req.user.id, 'image');
+      cancelUsageReservation(req.user && req.user.id, 'image_generation');
     }
     console.error('Image generation error:', error);
     const statusCode = error.statusCode || 500;
@@ -311,32 +318,52 @@ router.post('/generate', authenticateToken, checkImageLimit, async (req, res) =>
 
 /**
  * POST /api/images/edit
- * Architecture ready for future Image Editing
+ * Image Editing inspection & reporting per Section 7
  */
 router.post('/edit', authenticateToken, async (req, res) => {
+  const userId = req.user.id;
   try {
-    const { prompt, image_base64 } = req.body;
+    const { prompt, image_base64, conversation_id, chat_id } = req.body;
 
     if (!prompt || !image_base64) {
       return res.status(400).json({
         success: false,
-        error: 'لطفاً تصویر و دستور ویرایش را ارسال نمایید.'
+        error: 'لطفاً تصویر اصلی و دستور ویرایش را ارسال نمایید.'
       });
     }
 
+    // Preserve original image record
+    let originalImageRecord = null;
+    try {
+      originalImageRecord = await db.saveImageRecord({
+        user_id: userId,
+        chat_id: conversation_id || chat_id || null,
+        image_data: image_base64.replace(/^data:image\/[a-z]+;base64,/, '').trim(),
+        mime_type: 'image/jpeg'
+      });
+    } catch (_) {}
+
+    // Report real Cloudflare capabilities transparently per Section 7
     return res.json({
       success: true,
       action: 'edit',
-      prompt,
-      message: 'سرویس ویرایش تصویر در فاز بعدی توسعه فعال خواهد شد.',
-      status: 'queued_or_ready'
+      original_preserved: true,
+      original_image_id: originalImageRecord?.id || null,
+      cloudflare_capability_report: {
+        status: 'text_to_image_only',
+        message: 'مدل‌های فعلی فعال در Cloudflare Workers AI (شامل FLUX.1 Schnell و SDXL Lightning و SDXL Base 1.0) صرفاً قابلیت Text-to-Image دارند و مدل اختصاصی Image-to-Image / Inpainting در حال حاضر بر روی زیرساخت Cloudflare در دسترس نمی‌باشد.',
+        recommended_solution: 'جهت حفظ تصویر اصلی، نسخه کنونی تصویر در گالری حفظ گردیده و می‌توانید تغییرات مورد نظر را به عنوان یک تصویر جدید یا بر اساس توصیف بازآفرینی نمایید.'
+      },
+      message: 'نسخه اصلی تصویر با موفقیت ذخیره و حفظ شد. به دلیل اینکه سرورهای فعلی Cloudflare مدل مستقیم Image-to-Image ارائه نمی‌دهند، تصویر اصلی دست‌نخورده باقی مانده است.'
     });
   } catch (error) {
+    console.error('Image edit error:', error);
     return res.status(500).json({
       success: false,
-      error: 'خطا در پردازش ویرایش تصویر.'
+      error: 'خطا در پردازش درخواست ویرایش تصویر.'
     });
   }
 });
 
 module.exports = router;
+

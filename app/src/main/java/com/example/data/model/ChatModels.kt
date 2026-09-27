@@ -41,6 +41,10 @@ data class ChatResponse(
     @Json(name = "chatId") val chatIdCamel: Int? = null,
     @Json(name = "chatRemaining") val chatRemaining: Int? = null,
     @Json(name = "chat_remaining") val chatRemainingSnake: Int? = null,
+    @Json(name = "imageAnalysisRemaining") val imageAnalysisRemaining: Int? = null,
+    @Json(name = "image_analysis_remaining") val imageAnalysisRemainingSnake: Int? = null,
+    @Json(name = "imageGenerationRemaining") val imageGenerationRemaining: Int? = null,
+    @Json(name = "image_generation_remaining") val imageGenerationRemainingSnake: Int? = null,
     @Json(name = "imageRemaining") val imageRemaining: Int? = null,
     @Json(name = "image_remaining") val imageRemainingSnake: Int? = null,
     @Json(name = "created_at") val createdAt: String? = null,
@@ -51,6 +55,12 @@ data class ChatResponse(
 
     val effectiveChatRemaining: Int?
         get() = chatRemaining ?: chatRemainingSnake
+
+    val effectiveImageAnalysisRemaining: Int?
+        get() = imageAnalysisRemaining ?: imageAnalysisRemainingSnake ?: imageRemaining ?: imageRemainingSnake
+
+    val effectiveImageGenerationRemaining: Int?
+        get() = imageGenerationRemaining ?: imageGenerationRemainingSnake ?: imageRemaining ?: imageRemainingSnake
 
     val effectiveImageRemaining: Int?
         get() = imageRemaining ?: imageRemainingSnake
@@ -79,6 +89,10 @@ data class AnalyzeImageResponse(
     @Json(name = "chatId") val chatIdCamel: Int? = null,
     @Json(name = "chatRemaining") val chatRemaining: Int? = null,
     @Json(name = "chat_remaining") val chatRemainingSnake: Int? = null,
+    @Json(name = "imageAnalysisRemaining") val imageAnalysisRemaining: Int? = null,
+    @Json(name = "image_analysis_remaining") val imageAnalysisRemainingSnake: Int? = null,
+    @Json(name = "imageGenerationRemaining") val imageGenerationRemaining: Int? = null,
+    @Json(name = "image_generation_remaining") val imageGenerationRemainingSnake: Int? = null,
     @Json(name = "imageRemaining") val imageRemaining: Int? = null,
     @Json(name = "image_remaining") val imageRemainingSnake: Int? = null,
     @Json(name = "error") val error: String? = null
@@ -88,6 +102,12 @@ data class AnalyzeImageResponse(
 
     val effectiveChatRemaining: Int?
         get() = chatRemaining ?: chatRemainingSnake
+
+    val effectiveImageAnalysisRemaining: Int?
+        get() = imageAnalysisRemaining ?: imageAnalysisRemainingSnake ?: imageRemaining ?: imageRemainingSnake
+
+    val effectiveImageGenerationRemaining: Int?
+        get() = imageGenerationRemaining ?: imageGenerationRemainingSnake ?: imageRemaining ?: imageRemainingSnake
 
     val effectiveImageRemaining: Int?
         get() = imageRemaining ?: imageRemainingSnake
@@ -113,6 +133,10 @@ data class GenerateImageResponse(
     @Json(name = "chat_id") val chatId: Int? = null,
     @Json(name = "chatRemaining") val chatRemaining: Int? = null,
     @Json(name = "chat_remaining") val chatRemainingSnake: Int? = null,
+    @Json(name = "imageAnalysisRemaining") val imageAnalysisRemaining: Int? = null,
+    @Json(name = "image_analysis_remaining") val imageAnalysisRemainingSnake: Int? = null,
+    @Json(name = "imageGenerationRemaining") val imageGenerationRemaining: Int? = null,
+    @Json(name = "image_generation_remaining") val imageGenerationRemainingSnake: Int? = null,
     @Json(name = "imageRemaining") val imageRemaining: Int? = null,
     @Json(name = "image_remaining") val imageRemainingSnake: Int? = null,
     @Json(name = "error") val error: String? = null
@@ -122,6 +146,12 @@ data class GenerateImageResponse(
 
     val effectiveChatRemaining: Int?
         get() = chatRemaining ?: chatRemainingSnake
+
+    val effectiveImageAnalysisRemaining: Int?
+        get() = imageAnalysisRemaining ?: imageAnalysisRemainingSnake ?: imageRemaining ?: imageRemainingSnake
+
+    val effectiveImageGenerationRemaining: Int?
+        get() = imageGenerationRemaining ?: imageGenerationRemainingSnake ?: imageRemaining ?: imageRemainingSnake
 
     val effectiveImageRemaining: Int?
         get() = imageRemaining ?: imageRemainingSnake
@@ -152,22 +182,49 @@ data class SubscriptionStatusResponse(
     @Json(name = "expireDate") val expireDate: String? = null,
     @Json(name = "chatRemaining") val chatRemaining: Int? = null,
     @Json(name = "chat_remaining") val chatRemainingSnake: Int? = null,
+    @Json(name = "imageAnalysisRemaining") val imageAnalysisRemaining: Int? = null,
+    @Json(name = "image_analysis_remaining") val imageAnalysisRemainingSnake: Int? = null,
+    @Json(name = "imageGenerationRemaining") val imageGenerationRemaining: Int? = null,
+    @Json(name = "image_generation_remaining") val imageGenerationRemainingSnake: Int? = null,
     @Json(name = "imageRemaining") val imageRemaining: Int? = null,
     @Json(name = "image_remaining") val imageRemainingSnake: Int? = null,
     @Json(name = "chatLimit") val chatLimit: Int = 100,
-    @Json(name = "imageLimit") val imageLimit: Int = 6,
+    @Json(name = "imageAnalysisLimit") val imageAnalysisLimit: Int = 8,
+    @Json(name = "imageGenerationLimit") val imageGenerationLimit: Int = 8,
+    @Json(name = "imageLimit") val imageLimit: Int = 8,
     @Json(name = "nextChatAvailableAt") val nextChatAvailableAt: String? = null,
     @Json(name = "nextImageAvailableAt") val nextImageAvailableAt: String? = null
 ) {
     val effectiveChatRemaining: Int
         get() = chatRemaining ?: chatRemainingSnake ?: 100
 
+    val effectiveImageAnalysisRemaining: Int
+        get() = imageAnalysisRemaining ?: imageAnalysisRemainingSnake ?: imageRemaining ?: imageRemainingSnake ?: 8
+
+    val effectiveImageGenerationRemaining: Int
+        get() = imageGenerationRemaining ?: imageGenerationRemainingSnake ?: imageRemaining ?: imageRemainingSnake ?: 8
+
     val effectiveImageRemaining: Int
-        get() = imageRemaining ?: imageRemainingSnake ?: 6
+        get() = imageRemaining ?: imageRemainingSnake ?: 8
 
     val isPremium: Boolean
         get() = !plan.equals("FREE", ignoreCase = true)
 }
+
+@JsonClass(generateAdapter = true)
+data class RedeemCodeRequest(
+    @Json(name = "code") val code: String
+)
+
+@JsonClass(generateAdapter = true)
+data class RedeemCodeResponse(
+    @Json(name = "success") val success: Boolean,
+    @Json(name = "message") val message: String? = null,
+    @Json(name = "plan") val plan: String? = null,
+    @Json(name = "durationDays") val durationDays: Int? = null,
+    @Json(name = "expireDate") val expireDate: String? = null,
+    @Json(name = "error") val error: String? = null
+)
 
 @JsonClass(generateAdapter = true)
 data class VerifyPurchaseRequest(
