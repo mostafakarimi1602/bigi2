@@ -67,6 +67,7 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SmartToy
@@ -1048,6 +1049,25 @@ fun MainChatScreen(
                                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                             )
                                         }
+                                    } else {
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = CyberCyan.copy(alpha = 0.2f),
+                                            border = BorderStroke(1.dp, CyberCyan.copy(alpha = 0.6f)),
+                                            modifier = Modifier.clickable {
+                                                onDismissError()
+                                                onSendMessage()
+                                            }
+                                        ) {
+                                            Text(
+                                                text = "تلاش مجدد",
+                                                color = CyberCyan,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                            )
+                                        }
                                     }
                                 }
                                 IconButton(
@@ -1680,8 +1700,28 @@ fun ChatMessageItem(
                     Spacer(modifier = Modifier.height(6.dp))
                 }
 
-                // Footer row with copy button
-                if (!isUser && shouldShowText) {
+                // Footer row with copy button or retry indicator
+                if (isUser && message.isError) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "ارسال ناموفق",
+                            color = ErrorRed,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = "Retry sending",
+                            tint = ErrorRed,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                } else if (!isUser && shouldShowText) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.End,

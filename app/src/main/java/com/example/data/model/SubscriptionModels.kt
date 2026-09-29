@@ -1,0 +1,36 @@
+package com.example.data.model
+
+import com.squareup.moshi.Json
+import com.squareup.moshi.JsonClass
+
+@JsonClass(generateAdapter = true)
+data class VerifySubscriptionRequest(
+    @Json(name = "plan") val plan: String,
+    @Json(name = "package_name") val packageName: String = "com.bigigpt.chr",
+    @Json(name = "sku") val sku: String,
+    @Json(name = "purchase_token") val purchaseToken: String
+)
+
+@JsonClass(generateAdapter = true)
+data class VerifySubscriptionResponse(
+    @Json(name = "success") val success: Boolean,
+    @Json(name = "plan") val plan: String? = null,
+    @Json(name = "expireDate") val expireDate: String? = null,
+    @Json(name = "chatRemaining") val chatRemaining: Int? = null,
+    @Json(name = "imageAnalysisRemaining") val imageAnalysisRemaining: Int? = null,
+    @Json(name = "imageGenerationRemaining") val imageGenerationRemaining: Int? = null,
+    @Json(name = "imageRemaining") val imageRemaining: Int? = null,
+    @Json(name = "error") val error: String? = null,
+    @Json(name = "message") val message: String? = null
+)
+
+data class PlanItem(
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val price: String,
+    val originalPrice: String? = null,
+    val features: List<String>,
+    val sku: String,
+    val isPopular: Boolean = false
+)

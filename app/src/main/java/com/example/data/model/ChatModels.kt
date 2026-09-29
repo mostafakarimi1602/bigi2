@@ -128,18 +128,18 @@ data class AnalyzeImageResponse(
 data class GenerateImageRequest(
     @Json(name = "prompt") val prompt: String,
     @Json(name = "conversation_id") val conversationId: Int? = null,
-    @Json(name = "chat_id") val chatId: Int? = null
+    @Json(name = "chat_id") val chatId: Int? = null,
+    @Json(name = "model") val model: String? = null
 )
 
 @JsonClass(generateAdapter = true)
 data class GenerateImageResponse(
     @Json(name = "success") val success: Boolean,
-    @Json(name = "image_base64") val imageBase64: String? = null,
-    @Json(name = "mime_type") val mimeType: String? = "image/jpeg",
-    @Json(name = "model_used") val modelUsed: String? = null,
+    @Json(name = "action") val action: String? = "generate",
     @Json(name = "prompt") val prompt: String? = null,
     @Json(name = "revised_prompt") val revisedPrompt: String? = null,
-    @Json(name = "image_saved") val imageSaved: Boolean? = null,
+    @Json(name = "image_base64") val imageBase64: String? = null,
+    @Json(name = "mime_type") val mimeType: String? = "image/jpeg",
     @Json(name = "conversation_id") val conversationId: Int? = null,
     @Json(name = "chat_id") val chatId: Int? = null,
     @Json(name = "chatRemaining") val chatRemaining: Int? = null,
@@ -190,6 +190,7 @@ data class UiChatMessage(
 @JsonClass(generateAdapter = true)
 data class SubscriptionStatusResponse(
     @Json(name = "plan") val plan: String = "FREE",
+    @Json(name = "isPremium") val isPremium: Boolean = false,
     @Json(name = "expireDate") val expireDate: String? = null,
     @Json(name = "chatRemaining") val chatRemaining: Int? = null,
     @Json(name = "chat_remaining") val chatRemainingSnake: Int? = null,
@@ -202,9 +203,7 @@ data class SubscriptionStatusResponse(
     @Json(name = "chatLimit") val chatLimit: Int = 100,
     @Json(name = "imageAnalysisLimit") val imageAnalysisLimit: Int = 8,
     @Json(name = "imageGenerationLimit") val imageGenerationLimit: Int = 8,
-    @Json(name = "imageLimit") val imageLimit: Int = 8,
-    @Json(name = "nextChatAvailableAt") val nextChatAvailableAt: String? = null,
-    @Json(name = "nextImageAvailableAt") val nextImageAvailableAt: String? = null
+    @Json(name = "imageLimit") val imageLimit: Int = 8
 ) {
     val effectiveChatRemaining: Int
         get() = chatRemaining ?: chatRemainingSnake ?: 100
@@ -217,118 +216,27 @@ data class SubscriptionStatusResponse(
 
     val effectiveImageRemaining: Int
         get() = imageRemaining ?: imageRemainingSnake ?: 8
-
-    val isPremium: Boolean
-        get() = !plan.equals("FREE", ignoreCase = true)
 }
-
-@JsonClass(generateAdapter = true)
-data class RedeemCodeRequest(
-    @Json(name = "code") val code: String
-)
-
-@JsonClass(generateAdapter = true)
-data class RedeemCodeResponse(
-    @Json(name = "success") val success: Boolean,
-    @Json(name = "message") val message: String? = null,
-    @Json(name = "plan") val plan: String? = null,
-    @Json(name = "durationDays") val durationDays: Int? = null,
-    @Json(name = "expireDate") val expireDate: String? = null,
-    @Json(name = "error") val error: String? = null
-)
-
-@JsonClass(generateAdapter = true)
-data class VerifyPurchaseRequest(
-    @Json(name = "productId") val productId: String,
-    @Json(name = "purchaseToken") val purchaseToken: String
-)
-
-@JsonClass(generateAdapter = true)
-data class VerifyPurchaseSubscriptionData(
-    @Json(name = "id") val id: Int? = null,
-    @Json(name = "plan") val plan: String? = null,
-    @Json(name = "status") val status: String? = null,
-    @Json(name = "expireDate") val expireDate: String? = null
-)
-
-@JsonClass(generateAdapter = true)
-data class VerifyPurchaseResponse(
-    @Json(name = "success") val success: Boolean,
-    @Json(name = "message") val message: String? = null,
-    @Json(name = "subscription") val subscription: VerifyPurchaseSubscriptionData? = null,
-    @Json(name = "code") val code: String? = null,
-    @Json(name = "error") val error: String? = null
-)
-
-@JsonClass(generateAdapter = true)
-data class CampaignData(
-    @Json(name = "active") val active: Boolean,
-    @Json(name = "title") val title: String,
-    @Json(name = "badgeText") val badgeText: String,
-    @Json(name = "description") val description: String,
-    @Json(name = "discountPercent") val discountPercent: Int,
-    @Json(name = "endsAt") val endsAt: String? = null
-)
-
-@JsonClass(generateAdapter = true)
-data class CampaignResponse(
-    @Json(name = "success") val success: Boolean,
-    @Json(name = "campaign") val campaign: CampaignData? = null,
-    @Json(name = "error") val error: String? = null
-)
 
 @JsonClass(generateAdapter = true)
 data class ConversationItem(
     @Json(name = "id") val id: Int? = null,
-    @Json(name = "chat_id") val chatId: Int? = null,
     @Json(name = "conversation_id") val conversationId: Int? = null,
     @Json(name = "title") val title: String? = null,
-    @Json(name = "last_activity_at") val lastActivityAt: String? = null,
-    @Json(name = "updated_at") val updatedAt: String? = null,
-    @Json(name = "created_at") val createdAt: String? = null
+    @Json(name = "created_at") val createdAt: String? = null,
+    @Json(name = "updated_at") val updatedAt: String? = null
 ) {
     val effectiveId: Int
-        get() = id ?: chatId ?: conversationId ?: 0
+        get() = conversationId ?: id ?: 0
+
     val effectiveTitle: String
-        get() = title?.ifBlank { "گفتگوی جدید" } ?: "گفتگوی جدید"
+        get() = title?.takeIf { it.isNotBlank() } ?: "گفتگوی بدون عنوان"
 }
 
 @JsonClass(generateAdapter = true)
-data class ConversationsListResponse(
+data class ConversationsResponse(
     @Json(name = "success") val success: Boolean,
-    @Json(name = "conversations") val conversations: List<ConversationItem>? = null,
-    @Json(name = "chats") val chats: List<ConversationItem>? = null,
-    @Json(name = "error") val error: String? = null
-) {
-    val allConversations: List<ConversationItem>
-        get() = conversations ?: chats ?: emptyList()
-}
-
-@JsonClass(generateAdapter = true)
-data class ConversationDetailMessage(
-    @Json(name = "id") val id: Int? = null,
-    @Json(name = "conversation_id") val conversationId: Int? = null,
-    @Json(name = "chat_id") val chatId: Int? = null,
-    @Json(name = "user_id") val userId: Int? = null,
-    @Json(name = "sender") val sender: String? = null,
-    @Json(name = "role") val role: String? = null,
-    @Json(name = "content") val content: String? = null,
-    @Json(name = "image_url") val imageUrl: String? = null,
-    @Json(name = "created_at") val createdAt: String? = null
-) {
-    val effectiveSender: String
-        get() = sender ?: role ?: "user"
-    val effectiveContent: String
-        get() = content ?: ""
-}
-
-@JsonClass(generateAdapter = true)
-data class ConversationDetailResponse(
-    @Json(name = "success") val success: Boolean,
-    @Json(name = "conversation") val conversation: ConversationItem? = null,
-    @Json(name = "chat") val chat: ConversationItem? = null,
-    @Json(name = "messages") val messages: List<ConversationDetailMessage>? = null,
-    @Json(name = "error") val error: String? = null
+    @Json(name = "conversations") val conversations: List<ConversationItem>? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -340,19 +248,27 @@ data class CreateConversationRequest(
 data class CreateConversationResponse(
     @Json(name = "success") val success: Boolean,
     @Json(name = "conversation") val conversation: ConversationItem? = null,
-    @Json(name = "chat") val chat: ConversationItem? = null,
-    @Json(name = "error") val error: String? = null
+    @Json(name = "id") val id: Int? = null,
+    @Json(name = "conversation_id") val conversationId: Int? = null,
+    @Json(name = "title") val title: String? = null
 ) {
     val effectiveConversation: ConversationItem?
-        get() = conversation ?: chat
+        get() = conversation ?: if (effectiveId != 0) ConversationItem(id = effectiveId, conversationId = effectiveId, title = title) else null
+
+    val effectiveId: Int
+        get() = conversation?.effectiveId ?: conversationId ?: id ?: 0
 }
 
 @JsonClass(generateAdapter = true)
-data class GenericResponse(
-    @Json(name = "success") val success: Boolean,
-    @Json(name = "message") val message: String? = null,
-    @Json(name = "error") val error: String? = null
+data class HealthResponse(
+    @Json(name = "status") val status: String? = null,
+    @Json(name = "groqConfigured") val groqConfigured: Boolean? = null,
+    @Json(name = "dbConfigured") val dbConfigured: Boolean? = null
 )
 
-
-
+@JsonClass(generateAdapter = true)
+data class CampaignResponse(
+    @Json(name = "fridayDiscountActive") val fridayDiscountActive: Boolean = false,
+    @Json(name = "discountPercentage") val discountPercentage: Int = 0,
+    @Json(name = "message") val message: String? = null
+)

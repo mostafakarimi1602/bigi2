@@ -1,6 +1,6 @@
 {
   "name": "BIGI GPT",
-  "description": "Production-ready AI chat application powered by GROQ with intelligent conversation, image analysis, and secure authentication.",
+  "description": "BIGI GPT - پیشرفته‌ترین دستیار هوش مصنوعی و تولید تصویر با مدل‌های Groq و Cloudflare",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

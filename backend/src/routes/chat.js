@@ -565,7 +565,9 @@ router.post('/', authenticateToken, checkChatLimit, async (req, res) => {
       cancelUsageReservation(req.user && req.user.id, req.usageType || 'chat');
     }
     console.error('Chat endpoint error:', error.message);
-    const statusCode = error.statusCode || 500;
+    const rawCode = error.statusCode || 500;
+    // Upstream AI errors must never return 401/403 to Android (which would break user JWT session)
+    const statusCode = (rawCode === 401 || rawCode === 403) ? 502 : rawCode;
     return res.status(statusCode).json({
       success: false,
       error: error.message || 'خطا در برقراری ارتباط با مدل هوش مصنوعی.'

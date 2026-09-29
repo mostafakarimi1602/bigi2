@@ -3,7 +3,7 @@ package com.example.data.local
 import androidx.room.Entity
 import androidx.room.PrimaryKey
 
-@Entity(tableName = "local_conversations")
+@Entity(tableName = "conversations")
 data class LocalConversationEntity(
     @PrimaryKey val id: Int,
     val title: String,
@@ -11,20 +11,12 @@ data class LocalConversationEntity(
     val updatedAt: String
 )
 
-@Entity(tableName = "local_messages")
+@Entity(tableName = "messages")
 data class LocalMessageEntity(
-    @PrimaryKey(autoGenerate = true) val localId: Long = 0,
-    val remoteId: Int? = null,
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val conversationId: Int,
     val sender: String,
     val content: String,
     val imageUrl: String? = null,
     val createdAt: String
 )
-
-@Entity(tableName = "deleted_conversations")
-data class DeletedConversationEntity(
-    @PrimaryKey val id: Int,
-    val deletedAt: Long = System.currentTimeMillis()
-)
-

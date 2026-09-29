@@ -5,6 +5,7 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.BuildConfig
+import com.example.data.model.ConversationItem
 import com.example.data.model.HistoryMessageItem
 import com.example.data.model.MessageSender
 import com.example.data.model.SubscriptionStatusResponse
@@ -30,7 +31,7 @@ data class ChatUiState(
     val healthCheckMessage: String? = null,
     val isSessionExpired: Boolean = false,
     val subscriptionStatus: SubscriptionStatusResponse? = null,
-    val conversations: List<com.example.data.model.ConversationItem> = emptyList(),
+    val conversations: List<ConversationItem> = emptyList(),
     val isLoadingConversations: Boolean = false
 )
 
@@ -41,7 +42,7 @@ class ChatViewModel(
     private val _uiState = MutableStateFlow(
         ChatUiState(
             currentBaseUrl = chatRepository.getBaseUrl(),
-            messages = emptyList() // Clean initial empty state with suggestion prompts
+            messages = emptyList()
         )
     )
     val uiState: StateFlow<ChatUiState> = _uiState.asStateFlow()
@@ -51,123 +52,12 @@ class ChatViewModel(
             chatRepository.subscriptionStatusFlow.collect { status ->
                 if (status != null) {
                     _uiState.update { it.copy(subscriptionStatus = status) }
-                    if (com.example.BuildConfig.DEBUG) {
-                        android.util.Log.d("BIGI_GPT_DIAG", "VIEWMODEL_CHAT_REMAINING=${status.effectiveChatRemaining}")
-                    }
                 }
             }
         }
         if (chatRepository.isLoggedIn()) {
-            refreshSubscriptionStatus()
             loadConversations()
-        }
-    }
-
-    fun loadConversations() {
-        viewModelScope.launch {
-            _uiState.update { it.copy(isLoadingConversations = true) }
-            chatRepository.getConversations().onSuccess { list ->
-                _uiState.update { it.copy(conversations = list, isLoadingConversations = false) }
-                if (BuildConfig.DEBUG) {
-                    Log.d("BIGI_GPT_DIAG", "HISTORY_UI_COUNT=${list.size}")
-                }
-            }.onFailure {
-                _uiState.update { it.copy(isLoadingConversations = false) }
-            }
-        }
-    }
-
-    fun selectConversation(conversation: com.example.data.model.ConversationItem) {
-        val targetId = conversation.effectiveId
-        if (targetId <= 0) return
-        viewModelScope.launch {
-            _uiState.update {
-                it.copy(
-                    isSending = true,
-                    activeConversationId = targetId,
-                    activeConversationTitle = conversation.effectiveTitle,
-                    errorMessage = null
-                )
-            }
-            chatRepository.getConversationMessages(targetId).onSuccess { pair ->
-                val fetchedMessages = pair.second.map { m ->
-                    val isUser = m.effectiveSender.lowercase() == "user"
-                    val imgUrl = m.imageUrl
-                    val base64 = if (imgUrl != null && imgUrl.startsWith("data:")) imgUrl.substringAfter("base64,") else null
-                    val uri = if (imgUrl != null && !imgUrl.startsWith("data:")) try { Uri.parse(imgUrl) } catch (_: Exception) { null } else null
-                    UiChatMessage(
-                        id = (m.id ?: java.util.UUID.randomUUID().hashCode()).toString(),
-                        sender = if (isUser) MessageSender.USER else MessageSender.AI,
-                        text = m.effectiveContent,
-                        localImageUri = uri,
-                        generatedImageBase64 = base64,
-                        imageUrl = imgUrl,
-                        modelBadge = null
-                    )
-                }
-                _uiState.update {
-                    it.copy(
-                        isSending = false,
-                        messages = fetchedMessages,
-                        activeConversationTitle = pair.first?.effectiveTitle ?: it.activeConversationTitle
-                    )
-                }
-            }.onFailure { err ->
-                _uiState.update {
-                    it.copy(
-                        isSending = false,
-                        errorMessage = err.message ?: "خطا در بارگذاری پیام‌های گفتگو"
-                    )
-                }
-            }
-        }
-    }
-
-    fun deleteConversation(conversationId: Int) {
-        val conv = _uiState.value.conversations.find { it.effectiveId == conversationId }
-        val chatId = conv?.chatId ?: conversationId
-        val convId = conv?.conversationId ?: conv?.id ?: conversationId
-        val requestId = conv?.effectiveId ?: conversationId
-
-        Log.d("BIGI_DELETE_TRACE", "DELETE_CLICK_EVENT=$conversationId")
-        Log.d("BIGI_DELETE_TRACE", "DELETE_LOCAL_ID=$conversationId")
-        Log.d("BIGI_DELETE_TRACE", "DELETE_CHAT_ID=$chatId")
-        Log.d("BIGI_DELETE_TRACE", "DELETE_CONVERSATION_ID=$convId")
-
-        Log.d("BIGI_DELETE_DEBUG", "DELETE_CLICKED_ID=$conversationId")
-        Log.d("BIGI_DELETE_DEBUG", "DELETE_CHAT_ID=$chatId")
-        Log.d("BIGI_DELETE_DEBUG", "DELETE_CONVERSATION_ID=$convId")
-        Log.d("BIGI_DELETE_DEBUG", "DELETE_REQUEST_ID=$requestId")
-
-        viewModelScope.launch {
-            _uiState.update { current ->
-                val updatedList = current.conversations.filter {
-                    it.effectiveId != conversationId && it.id != conversationId && it.chatId != conversationId && it.conversationId != conversationId
-                }
-                if (current.activeConversationId == conversationId) {
-                    current.copy(
-                        conversations = updatedList,
-                        activeConversationId = null,
-                        activeConversationTitle = null,
-                        messages = emptyList()
-                    )
-                } else {
-                    current.copy(conversations = updatedList)
-                }
-            }
-            Log.d("BIGI_DELETE_DEBUG", "HISTORY_AFTER_DELETE_COUNT=${_uiState.value.conversations.size}")
-            chatRepository.deleteConversation(conversationId).onFailure { err ->
-                loadConversations()
-                _uiState.update { it.copy(errorMessage = err.message ?: "خطا در حذف گفتگو از سرور.") }
-            }
-        }
-    }
-
-    fun refreshSubscriptionStatus() {
-        viewModelScope.launch {
-            chatRepository.getSubscriptionStatus().onSuccess { status ->
-                _uiState.update { it.copy(subscriptionStatus = status) }
-            }
+            refreshSubscription()
         }
     }
 
@@ -175,19 +65,15 @@ class ChatViewModel(
         _uiState.update { it.copy(inputText = text, errorMessage = null) }
     }
 
-    fun onPromptSelected(promptText: String) {
-        _uiState.update { it.copy(inputText = promptText, errorMessage = null) }
-    }
-
-    fun onImageSelected(uri: Uri?) {
+    fun onImageAttached(uri: Uri?) {
         _uiState.update { it.copy(attachedImageUri = uri, errorMessage = null) }
     }
 
-    fun onRemoveImage() {
+    fun clearAttachedImage() {
         _uiState.update { it.copy(attachedImageUri = null) }
     }
 
-    fun clearError() {
+    fun dismissError() {
         _uiState.update { it.copy(errorMessage = null) }
     }
 
@@ -195,16 +81,75 @@ class ChatViewModel(
         _uiState.update { it.copy(isSessionExpired = false) }
     }
 
-    fun startNewChat() {
+    fun refreshSubscription() {
+        viewModelScope.launch {
+            chatRepository.getSubscriptionStatus()
+        }
+    }
+
+    fun loadConversations() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingConversations = true) }
+            val result = chatRepository.fetchConversations()
+            result.onSuccess { list ->
+                _uiState.update { it.copy(conversations = list, isLoadingConversations = false) }
+            }.onFailure {
+                _uiState.update { it.copy(isLoadingConversations = false) }
+            }
+        }
+    }
+
+    fun selectConversation(conversationId: Int, title: String? = null) {
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    activeConversationId = conversationId,
+                    activeConversationTitle = title ?: it.activeConversationTitle,
+                    messages = emptyList(),
+                    errorMessage = null
+                )
+            }
+            val localMsgs = chatRepository.getLocalMessagesList(conversationId)
+            val uiMsgs = localMsgs.map { m ->
+                val sender = if (m.sender == "user") MessageSender.USER else MessageSender.AI
+                UiChatMessage(
+                    sender = sender,
+                    text = m.content,
+                    imageUrl = m.imageUrl
+                )
+            }
+            _uiState.update { it.copy(messages = uiMsgs) }
+        }
+    }
+
+    fun startNewConversation() {
         _uiState.update {
             it.copy(
                 activeConversationId = null,
-                attachedImageUri = null,
+                activeConversationTitle = null,
+                messages = emptyList(),
                 inputText = "",
-                errorMessage = null,
-                isSending = false,
-                messages = emptyList()
+                attachedImageUri = null,
+                errorMessage = null
             )
+        }
+    }
+
+    fun deleteConversation(id: Int) {
+        viewModelScope.launch {
+            val result = chatRepository.deleteConversation(id)
+            if (result.isSuccess) {
+                _uiState.update { current ->
+                    val filtered = current.conversations.filter { it.effectiveId != id }
+                    val isCurrent = current.activeConversationId == id
+                    current.copy(
+                        conversations = filtered,
+                        activeConversationId = if (isCurrent) null else current.activeConversationId,
+                        activeConversationTitle = if (isCurrent) null else current.activeConversationTitle,
+                        messages = if (isCurrent) emptyList() else current.messages
+                    )
+                }
+            }
         }
     }
 
@@ -213,13 +158,12 @@ class ChatViewModel(
         if (promptText.isEmpty()) return
         if (_uiState.value.isSending) return
 
-        // Pre-check quota on client side
         val currentStatus = _uiState.value.subscriptionStatus
         val isPaid = (currentStatus?.plan != null && !currentStatus.plan.equals("FREE", ignoreCase = true)) || (currentStatus?.isPremium == true)
         val genRem = currentStatus?.effectiveImageGenerationRemaining ?: 8
 
         if (!isPaid && genRem <= 0) {
-            _uiState.update { it.copy(errorMessage = "سهمیه شما تمام شده است لطفا به Pro ارتقا دهید.") }
+            _uiState.update { it.copy(errorMessage = "سهمیه ساخت تصویر شما به پایان رسیده است. لطفاً اشتراک خود را ارتقا دهید.") }
             return
         }
 
@@ -267,7 +211,7 @@ class ChatViewModel(
                         imageAnalysisRemaining = aRem,
                         imageGenerationRemaining = gRem,
                         imageRemaining = aRem
-                    ) ?: com.example.data.model.SubscriptionStatusResponse(
+                    ) ?: SubscriptionStatusResponse(
                         plan = "FREE",
                         chatRemaining = cRem,
                         imageAnalysisRemaining = aRem,
@@ -284,16 +228,16 @@ class ChatViewModel(
                 }
                 loadConversations()
             }.onFailure { error ->
-                val isExpired = !chatRepository.isLoggedIn() ||
-                        error.message?.contains("نشست") == true ||
-                        error.message?.contains("منقضی") == true
-
-                _uiState.update {
-                    it.copy(
+                _uiState.update { current ->
+                    current.copy(
                         isSending = false,
                         isGeneratingImage = false,
                         errorMessage = error.message ?: "خطا در تولید تصویر.",
-                        isSessionExpired = isExpired
+                        inputText = if (current.inputText.isBlank()) promptText else current.inputText,
+                        isSessionExpired = false,
+                        messages = current.messages.map { msg ->
+                            if (msg.id == userMessage.id) msg.copy(isError = true) else msg
+                        }
                     )
                 }
             }
@@ -307,7 +251,9 @@ class ChatViewModel(
         if (text.isEmpty() && imageUri == null) return
         if (_uiState.value.isSending) return // Prevent concurrent/duplicate sending
 
-        // Pre-check quota on client side
+        val originalText = text
+        val originalImageUri = imageUri
+
         val currentStatus = _uiState.value.subscriptionStatus
         val isPaid = (currentStatus?.plan != null && !currentStatus.plan.equals("FREE", ignoreCase = true)) || (currentStatus?.isPremium == true)
         val chatRem = currentStatus?.effectiveChatRemaining ?: 100
@@ -315,11 +261,11 @@ class ChatViewModel(
 
         if (!isPaid) {
             if (imageUri != null && analysisRem <= 0) {
-                _uiState.update { it.copy(errorMessage = "سهمیه شما تمام شده است لطفا به Pro ارتقا دهید.") }
+                _uiState.update { it.copy(errorMessage = "سهمیه تحلیل تصویر شما به پایان رسیده است. لطفاً به Pro ارتقا دهید.") }
                 return
             }
             if (imageUri == null && chatRem <= 0) {
-                _uiState.update { it.copy(errorMessage = "سهمیه شما تمام شده است لطفا به Pro ارتقا دهید.") }
+                _uiState.update { it.copy(errorMessage = "سهمیه پیام متنی شما به پایان رسیده است. لطفاً به Pro ارتقا دهید.") }
                 return
             }
         }
@@ -334,7 +280,6 @@ class ChatViewModel(
         val previousMessages = _uiState.value.messages
         val convIdToSend = _uiState.value.activeConversationId
 
-        // Add user message to UI immediately
         _uiState.update {
             it.copy(
                 messages = it.messages + userMessage,
@@ -345,7 +290,6 @@ class ChatViewModel(
             )
         }
 
-        // Build history for context
         val historyList = previousMessages.takeLast(6).mapNotNull { msg ->
             when (msg.sender) {
                 MessageSender.USER -> HistoryMessageItem(sender = "user", content = msg.text)
@@ -377,18 +321,13 @@ class ChatViewModel(
                 val aRem = response.effectiveImageAnalysisRemaining ?: chatRepository.authPreferences.getImageAnalysisRemaining()
                 val gRem = response.effectiveImageGenerationRemaining ?: chatRepository.authPreferences.getImageGenerationRemaining()
 
-                if (BuildConfig.DEBUG) {
-                    Log.d("BIGI_GPT_DIAG", "VIEWMODEL_CHAT_REMAINING=$cRem")
-                    Log.d("BIGI_GPT_DIAG", "UI_CHAT_REMAINING=$cRem")
-                }
-
                 _uiState.update { current ->
                     val updatedSub = current.subscriptionStatus?.copy(
                         chatRemaining = cRem,
                         imageAnalysisRemaining = aRem,
                         imageGenerationRemaining = gRem,
                         imageRemaining = aRem
-                    ) ?: com.example.data.model.SubscriptionStatusResponse(
+                    ) ?: SubscriptionStatusResponse(
                         plan = "FREE",
                         chatRemaining = cRem,
                         imageAnalysisRemaining = aRem,
@@ -404,15 +343,16 @@ class ChatViewModel(
                 }
                 loadConversations()
             }.onFailure { error ->
-                val isExpired = !chatRepository.isLoggedIn() ||
-                        error.message?.contains("نشست") == true ||
-                        error.message?.contains("منقضی") == true
-
-                _uiState.update {
-                    it.copy(
+                _uiState.update { current ->
+                    current.copy(
                         isSending = false,
                         errorMessage = error.message ?: "خطا در برقراری ارتباط با سرور.",
-                        isSessionExpired = isExpired
+                        inputText = if (current.inputText.isBlank()) originalText else current.inputText,
+                        attachedImageUri = current.attachedImageUri ?: originalImageUri,
+                        isSessionExpired = false,
+                        messages = current.messages.map { msg ->
+                            if (msg.id == userMessage.id) msg.copy(isError = true) else msg
+                        }
                     )
                 }
             }
@@ -424,13 +364,19 @@ class ChatViewModel(
         _uiState.update { it.copy(currentBaseUrl = chatRepository.getBaseUrl()) }
     }
 
+    fun resetBaseUrlToDefault() {
+        chatRepository.authPreferences.resetBaseUrlToProduction()
+        chatRepository.saveBaseUrl(chatRepository.authPreferences.getBaseUrl())
+        _uiState.update { it.copy(currentBaseUrl = chatRepository.getBaseUrl()) }
+    }
+
     fun testServerHealth() {
         viewModelScope.launch {
             _uiState.update { it.copy(isCheckingHealth = true, healthCheckMessage = null) }
             val result = chatRepository.checkHealth()
             result.onSuccess { health ->
                 val groqStatus = if (health.groqConfigured == true) "GROQ فعال" else "GROQ تنظیم نشده"
-                val dbStatus = if (health.dbConfigured == true) "دیتابیس متصل" else "دیتابیس محلی/تنظیم نشده"
+                val dbStatus = if (health.dbConfigured == true) "دیتابیس متصل" else "دیتابیس محلی"
                 _uiState.update {
                     it.copy(
                         isCheckingHealth = false,

@@ -121,11 +121,22 @@ async function callGroqChat(messages, options = {}) {
             const rawErrMsg = parsed.error?.message || `Groq status ${res.statusCode}`;
             console.error(`[Groq Error ${res.statusCode}]:`, rawErrMsg.replace(/gsk_[a-zA-Z0-9_-]+/g, '[REDACTED]'));
 
+            // If model is openai/gpt-oss-120b and failed with 404 or 400, attempt automatic fallback
+            if ((res.statusCode === 404 || res.statusCode === 400 || (parsed.error && parsed.error.code === 'model_not_found')) && !options._hasRetried && model.includes('gpt-oss')) {
+              const fallbackModel = process.env.GROQ_FALLBACK_MODEL || 'llama-3.1-8b-instant';
+              console.warn(`[Groq Fallback] Model ${model} returned ${res.statusCode}. Seamlessly retrying with ${fallbackModel}...`);
+              return resolve(callGroqChat(messages, { ...options, model: fallbackModel, _hasRetried: true }));
+            }
+
             let sanitizedMessage;
             if (res.statusCode === 429) {
               sanitizedMessage = 'سرویس هوش مصنوعی در حال حاضر شلوغ است (Rate Limit). لطفاً چند لحظه بعد مجدداً امتحان کنید.';
             } else if (res.statusCode === 401 || res.statusCode === 403) {
-              sanitizedMessage = 'کلید دسترسی هوش مصنوعی در تنظیمات سرور نیازمند بررسی است.';
+              sanitizedMessage = 'کلید دسترسی هوش مصنوعی (GROQ_API_KEY) در متغیرهای سرور Render نیازمند بررسی است.';
+            } else if (res.statusCode === 404) {
+              sanitizedMessage = `مدل هوش مصنوعی (${model}) در سرور یافت نشد یا تغییر کرده است.`;
+            } else if (res.statusCode === 400) {
+              sanitizedMessage = 'درخواست ارسالی به مدل هوش مصنوعی دارای ساختار یا پارامتر نامعتبر است.';
             } else if (res.statusCode >= 500) {
               sanitizedMessage = 'سرویس‌دهنده هوش مصنوعی موقتاً با اختلال مواجه شده است. لطفاً دقایقی دیگر تلاش کنید.';
             } else {
@@ -133,7 +144,8 @@ async function callGroqChat(messages, options = {}) {
             }
 
             const error = new Error(sanitizedMessage);
-            error.statusCode = res.statusCode >= 500 ? 502 : res.statusCode;
+            // Upstream AI provider errors are 502 Bad Gateway or 429 Rate Limit. NEVER return 401/403 to Android client.
+            error.statusCode = res.statusCode === 429 ? 429 : 502;
             reject(error);
           }
         } catch (parseErr) {

@@ -308,7 +308,9 @@ router.post('/generate', authenticateToken, checkImageGenerationLimit, async (re
       cancelUsageReservation(req.user && req.user.id, 'image_generation');
     }
     console.error('Image generation error:', error);
-    const statusCode = error.statusCode || 500;
+    const rawCode = error.statusCode || 500;
+    // Upstream Cloudflare errors must never return 401/403 to Android (which would break user JWT session)
+    const statusCode = (rawCode === 401 || rawCode === 403) ? 502 : rawCode;
     return res.status(statusCode).json({
       success: false,
       error: error.message || 'خطا در تولید تصویر.'

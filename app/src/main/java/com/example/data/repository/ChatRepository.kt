@@ -1,28 +1,32 @@
 package com.example.data.repository
 
 import android.content.Context
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.Base64
 import android.util.Log
-import com.example.BuildConfig
-import com.example.data.local.AppDatabase
 import com.example.data.local.AuthPreferences
-import com.example.data.local.DeletedConversationEntity
+import com.example.data.local.ChatDao
 import com.example.data.local.LocalConversationEntity
 import com.example.data.local.LocalMessageEntity
-import com.example.data.model.*
+import com.example.data.model.AnalyzeImageRequest
+import com.example.data.model.AnalyzeImageResponse
+import com.example.data.model.ChatRequest
+import com.example.data.model.ChatResponse
+import com.example.data.model.ConversationItem
+import com.example.data.model.CreateConversationRequest
+import com.example.data.model.GenerateImageRequest
+import com.example.data.model.GenerateImageResponse
+import com.example.data.model.HealthResponse
+import com.example.data.model.HistoryMessageItem
+import com.example.data.model.SubscriptionStatusResponse
 import com.example.data.remote.ApiClient
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
-import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -31,31 +35,31 @@ import java.util.Locale
 class ChatRepository(
     private val context: Context,
     private val apiClient: ApiClient,
-    val authPreferences: AuthPreferences
+    val authPreferences: AuthPreferences,
+    private val chatDao: ChatDao
 ) {
-    private val appDatabase = AppDatabase.getInstance(context)
-    private val chatDao = appDatabase.chatDao()
-
     private val _subscriptionStatusFlow = MutableStateFlow<SubscriptionStatusResponse?>(null)
     val subscriptionStatusFlow: StateFlow<SubscriptionStatusResponse?> = _subscriptionStatusFlow.asStateFlow()
 
     init {
-        authPreferences.checkAndResetDailyUsageIfNeeded()
-        val initialChat = authPreferences.getChatRemaining()
-        val initialAnalysis = authPreferences.getImageAnalysisRemaining()
-        val initialGeneration = authPreferences.getImageGenerationRemaining()
-        val initialPlan = authPreferences.getPlan()
-        val initialExpire = authPreferences.getExpireDate()
-
         _subscriptionStatusFlow.value = SubscriptionStatusResponse(
-            plan = initialPlan,
-            expireDate = initialExpire,
-            chatRemaining = initialChat,
-            imageAnalysisRemaining = initialAnalysis,
-            imageGenerationRemaining = initialGeneration,
-            imageRemaining = initialAnalysis
+            plan = authPreferences.getPlan(),
+            expireDate = authPreferences.getExpireDate(),
+            chatRemaining = authPreferences.getChatRemaining(),
+            imageAnalysisRemaining = authPreferences.getImageAnalysisRemaining(),
+            imageGenerationRemaining = authPreferences.getImageGenerationRemaining(),
+            imageRemaining = authPreferences.getImageAnalysisRemaining()
         )
     }
+
+    fun getAllLocalConversations(): Flow<List<LocalConversationEntity>> =
+        chatDao.getAllConversations()
+
+    fun getLocalMessagesForConversation(conversationId: Int): Flow<List<LocalMessageEntity>> =
+        chatDao.getMessagesForConversation(conversationId)
+
+    suspend fun getLocalMessagesList(conversationId: Int): List<LocalMessageEntity> =
+        chatDao.getMessagesListForConversation(conversationId)
 
     fun updateUsageState(
         chatRemaining: Int,
@@ -136,9 +140,6 @@ class ChatRepository(
                             updatedAt = conv.updatedAt ?: nowStr
                         )
                     )
-                    if (BuildConfig.DEBUG) {
-                        Log.d("BIGI_GPT_DIAG", "CHAT_ID_CREATED=${conv.effectiveId}")
-                    }
                     return@withContext Result.success(conv)
                 }
             }
@@ -154,17 +155,59 @@ class ChatRepository(
             updatedAt = nowStr
         )
         chatDao.insertConversation(localConv)
-        if (BuildConfig.DEBUG) {
-            Log.d("BIGI_GPT_DIAG", "CHAT_ID_CREATED=$localId")
-        }
         Result.success(
             ConversationItem(
                 id = localId,
+                conversationId = localId,
                 title = cleanTitle,
                 createdAt = nowStr,
                 updatedAt = nowStr
             )
         )
+    }
+
+    suspend fun fetchConversations(): Result<List<ConversationItem>> = withContext(Dispatchers.IO) {
+        try {
+            val response = apiClient.getApiService().getConversations()
+            if (response.isSuccessful && response.body() != null) {
+                val list = response.body()!!.conversations ?: emptyList()
+                val nowStr = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
+                list.forEach { item ->
+                    if (item.effectiveId > 0) {
+                        chatDao.insertConversation(
+                            LocalConversationEntity(
+                                id = item.effectiveId,
+                                title = item.effectiveTitle,
+                                createdAt = item.createdAt ?: nowStr,
+                                updatedAt = item.updatedAt ?: nowStr
+                            )
+                        )
+                    }
+                }
+                Result.success(list)
+            } else {
+                Result.failure(Exception("خطا در بارگذاری لیست گفتگوها (${response.code()})"))
+            }
+        } catch (e: Exception) {
+            Result.failure(Exception(resolveNetworkError(e)))
+        }
+    }
+
+    suspend fun deleteConversation(conversationId: Int): Result<Boolean> = withContext(Dispatchers.IO) {
+        try {
+            chatDao.deleteConversation(conversationId)
+            chatDao.deleteMessagesForConversation(conversationId)
+            try {
+                apiClient.getApiService().deleteConversation(conversationId)
+            } catch (netErr: Exception) {
+                try {
+                    apiClient.getApiService().deleteChat(conversationId)
+                } catch (_: Exception) {}
+            }
+            Result.success(true)
+        } catch (e: Exception) {
+            Result.failure(Exception(resolveNetworkError(e)))
+        }
     }
 
     suspend fun sendChatMessage(
@@ -174,19 +217,14 @@ class ChatRepository(
         history: List<HistoryMessageItem>? = null
     ): Result<ChatResponse> = withContext(Dispatchers.IO) {
         try {
-            val beforeChatRemaining = authPreferences.getChatRemaining()
-            val beforeImageRemaining = authPreferences.getImageRemaining()
-
             var imageBase64: String? = null
             var mimeType: String? = null
-
             if (imageUri != null) {
-                val encoded = encodeUriToBase64(imageUri)
-                imageBase64 = encoded.first
-                mimeType = encoded.second
+                val pair = uriToBase64(imageUri)
+                imageBase64 = pair?.first
+                mimeType = pair?.second
             }
 
-            // Ensure active conversation exists so PostgreSQL stores messages under it
             var effConvId = conversationId
             val convTitle = message.trim().take(36).ifBlank { "گفتگوی جدید" }
             if (effConvId == null || effConvId <= 0) {
@@ -216,16 +254,11 @@ class ChatRepository(
                 if (body.success && (content.isNotBlank() || hasImage)) {
                     val isImage = imageUri != null
                     val serverChat = body.effectiveChatRemaining
-                        ?: if (!isImage && !hasImage) (beforeChatRemaining - 1).coerceAtLeast(0) else beforeChatRemaining
+                        ?: if (!isImage && !hasImage) (authPreferences.getChatRemaining() - 1).coerceAtLeast(0) else authPreferences.getChatRemaining()
                     val serverAnalysis = body.effectiveImageAnalysisRemaining
                         ?: if (isImage) (authPreferences.getImageAnalysisRemaining() - 1).coerceAtLeast(0) else authPreferences.getImageAnalysisRemaining()
                     val serverGeneration = body.effectiveImageGenerationRemaining
                         ?: if (hasImage) (authPreferences.getImageGenerationRemaining() - 1).coerceAtLeast(0) else authPreferences.getImageGenerationRemaining()
-
-                    if (BuildConfig.DEBUG) {
-                        Log.d("BIGI_GPT_DIAG", "BEFORE_CHAT_REMAINING=$beforeChatRemaining")
-                        Log.d("BIGI_GPT_DIAG", "SERVER_CHAT_REMAINING=$serverChat")
-                    }
 
                     updateUsageState(
                         chatRemaining = serverChat,
@@ -233,7 +266,6 @@ class ChatRepository(
                         imageGenerationRemaining = serverGeneration
                     )
 
-                    // Persist to local Room database for resilient offline/kill retrieval
                     val nowStr = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
                     val returnedConvId = body.effectiveId ?: effConvId
                     val assistantImageUrl = if (hasImage) {
@@ -241,10 +273,6 @@ class ChatRepository(
                     } else null
 
                     try {
-                        if (effConvId != null && returnedConvId != effConvId) {
-                            chatDao.deleteConversation(effConvId)
-                            chatDao.deleteMessagesForConversation(effConvId)
-                        }
                         chatDao.insertConversation(
                             LocalConversationEntity(
                                 id = returnedConvId,
@@ -262,9 +290,6 @@ class ChatRepository(
                                 createdAt = nowStr
                             )
                         )
-                        if (BuildConfig.DEBUG) {
-                            Log.d("BIGI_GPT_DIAG", "USER_MESSAGE_SAVED=$returnedConvId")
-                        }
                         chatDao.insertMessage(
                             LocalMessageEntity(
                                 conversationId = returnedConvId,
@@ -274,9 +299,6 @@ class ChatRepository(
                                 createdAt = nowStr
                             )
                         )
-                        if (BuildConfig.DEBUG) {
-                            Log.d("BIGI_GPT_DIAG", "ASSISTANT_MESSAGE_SAVED=$returnedConvId")
-                        }
                     } catch (dbErr: Exception) {
                         Log.w("BIGI_GPT_REPO", "Could not cache message to Room: ${dbErr.message}")
                     }
@@ -296,11 +318,14 @@ class ChatRepository(
                     Result.failure(Exception(body.error ?: "پاسخی از مدل هوش مصنوعی دریافت نشد."))
                 }
             } else {
-                if (response.code() == 401 || response.code() == 403) {
-                    authPreferences.clearSession()
-                }
                 val rawErr = response.errorBody()?.string()
                 val (errorMsg, errorCode) = parseErrorDetails(rawErr)
+                // Only genuinely expired JWT from auth middleware should clear session
+                if ((response.code() == 401 || response.code() == 403) &&
+                    (errorMsg?.contains("نشست کاربری شما نامعتبر") == true || errorMsg?.contains("توکن احراز هویت") == true)
+                ) {
+                    authPreferences.clearSession()
+                }
 
                 if (response.code() == 429) {
                     if (errorCode == "CHAT_LIMIT_REACHED" || errorCode == "DAILY_LIMIT_REACHED") {
@@ -342,26 +367,13 @@ class ChatRepository(
         conversationId: Int? = null
     ): Result<AnalyzeImageResponse> = withContext(Dispatchers.IO) {
         try {
-            val beforeChatRemaining = authPreferences.getChatRemaining()
-            val beforeImageRemaining = authPreferences.getImageRemaining()
+            val pair = uriToBase64(imageUri)
+                ?: return@withContext Result.failure(Exception("قادر به خواندن تصویر انتخابی نیست."))
 
-            val (base64, mime) = encodeUriToBase64(imageUri)
-            val pText = prompt?.trim()?.take(36)?.ifBlank { "تحلیل تصویر" } ?: "تحلیل تصویر"
-
-            var effConvId = conversationId
-            if (effConvId == null || effConvId <= 0) {
-                val createRes = createConversation(pText)
-                if (createRes.isSuccess) {
-                    effConvId = createRes.getOrNull()?.effectiveId
-                }
-            }
-            if (effConvId == null || effConvId <= 0) {
-                effConvId = (System.currentTimeMillis() % 1000000).toInt()
-            }
-
+            val effConvId = conversationId ?: (System.currentTimeMillis() % 1000000).toInt()
             val request = AnalyzeImageRequest(
-                imageBase64 = base64,
-                mimeType = mime,
+                imageBase64 = pair.first,
+                mimeType = pair.second,
                 prompt = prompt,
                 conversationId = effConvId,
                 chatId = effConvId
@@ -370,16 +382,12 @@ class ChatRepository(
             val response = apiClient.getApiService().analyzeImage(request)
             if (response.isSuccessful && response.body() != null) {
                 val body = response.body()!!
-                val hasText = body.analysis != null || body.reply != null
-                if (body.success && hasText) {
-                    val serverChat = body.effectiveChatRemaining ?: beforeChatRemaining
-                    val serverAnalysis = body.effectiveImageAnalysisRemaining ?: (authPreferences.getImageAnalysisRemaining() - 1).coerceAtLeast(0)
+                val analysisText = body.analysis ?: body.reply ?: ""
+                if (body.success && analysisText.isNotBlank()) {
+                    val serverChat = body.effectiveChatRemaining ?: authPreferences.getChatRemaining()
+                    val serverAnalysis = body.effectiveImageAnalysisRemaining
+                        ?: (authPreferences.getImageAnalysisRemaining() - 1).coerceAtLeast(0)
                     val serverGeneration = body.effectiveImageGenerationRemaining ?: authPreferences.getImageGenerationRemaining()
-
-                    if (BuildConfig.DEBUG) {
-                        Log.d("BIGI_GPT_DIAG", "BEFORE_IMAGE_REMAINING=$beforeImageRemaining")
-                        Log.d("BIGI_GPT_DIAG", "SERVER_ANALYSIS_REMAINING=$serverAnalysis")
-                    }
 
                     updateUsageState(
                         chatRemaining = serverChat,
@@ -389,17 +397,11 @@ class ChatRepository(
 
                     val nowStr = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
                     val returnedConvId = body.effectiveId ?: effConvId
-                    val aText = body.analysis ?: body.reply ?: ""
-
                     try {
-                        if (effConvId != null && returnedConvId != effConvId) {
-                            chatDao.deleteConversation(effConvId)
-                            chatDao.deleteMessagesForConversation(effConvId)
-                        }
                         chatDao.insertConversation(
                             LocalConversationEntity(
                                 id = returnedConvId,
-                                title = pText,
+                                title = "تحلیل تصویر",
                                 createdAt = nowStr,
                                 updatedAt = nowStr
                             )
@@ -408,32 +410,28 @@ class ChatRepository(
                             LocalMessageEntity(
                                 conversationId = returnedConvId,
                                 sender = "user",
-                                content = pText,
+                                content = prompt ?: "تحلیل تصویر",
                                 imageUrl = imageUri.toString(),
                                 createdAt = nowStr
                             )
                         )
-                        if (BuildConfig.DEBUG) {
-                            Log.d("BIGI_GPT_DIAG", "USER_MESSAGE_SAVED=$returnedConvId")
-                        }
                         chatDao.insertMessage(
                             LocalMessageEntity(
                                 conversationId = returnedConvId,
                                 sender = "assistant",
-                                content = aText,
+                                content = analysisText,
                                 imageUrl = null,
                                 createdAt = nowStr
                             )
                         )
-                        if (BuildConfig.DEBUG) {
-                            Log.d("BIGI_GPT_DIAG", "ASSISTANT_MESSAGE_SAVED=$returnedConvId")
-                        }
                     } catch (dbErr: Exception) {
-                        Log.w("BIGI_GPT_REPO", "Could not cache vision message to Room: ${dbErr.message}")
+                        Log.w("BIGI_GPT_REPO", "Could not cache analysis to Room: ${dbErr.message}")
                     }
 
                     Result.success(
                         body.copy(
+                            analysis = analysisText,
+                            reply = analysisText,
                             conversationId = returnedConvId,
                             chatId = returnedConvId,
                             chatRemaining = serverChat,
@@ -446,11 +444,13 @@ class ChatRepository(
                     Result.failure(Exception(body.error ?: "خطا در تحلیل تصویر."))
                 }
             } else {
-                if (response.code() == 401 || response.code() == 403) {
-                    authPreferences.clearSession()
-                }
                 val rawErr = response.errorBody()?.string()
                 val (errorMsg, errorCode) = parseErrorDetails(rawErr)
+                if ((response.code() == 401 || response.code() == 403) &&
+                    (errorMsg?.contains("نشست کاربری شما نامعتبر") == true || errorMsg?.contains("توکن احراز هویت") == true)
+                ) {
+                    authPreferences.clearSession()
+                }
 
                 if (response.code() == 429) {
                     if (errorCode == "IMAGE_LIMIT_REACHED") {
@@ -469,15 +469,13 @@ class ChatRepository(
                 }
 
                 val fallbackMsg = when (response.code()) {
-                    400 -> "درخواست تحلیل تصویر نامعتبر است."
-                    401 -> "نشست کاربری شما منقضی شده است. لطفاً مجدداً وارد حساب خود شوید."
-                    403 -> "دسترسی غیرمجاز است."
-                    413 -> "حجم تصویر ارسالی بیش از حد مجاز سرور است (حداکثر 12 مگابایت)."
-                    429 -> "تعداد درخواست‌های تحلیل تصویر بیش از حد مجاز است. لطفاً کمی صبر کنید."
-                    500 -> "خطای سرور در ارتباط با مدل تحلیل تصویر Groq."
-                    502, 503 -> "سرویس تحلیل تصویر هوش مصنوعی موقتاً در دسترس نیست. لطفاً مجدداً تلاش کنید."
-                    504 -> "زمان انتظار برای تحلیل تصویر به پایان رسید (Timeout)."
-                    else -> "خطای سرور در تحلیل تصویر (${response.code()})"
+                    400 -> "تصویر ارسالی نامعتبر است."
+                    401 -> "نشست کاربری شما منقضی شده است."
+                    413 -> "حجم تصویر ارسالی بیش از حد مجاز است."
+                    429 -> "سهمیه تحلیل تصویر روزانه شما به پایان رسیده است."
+                    500, 502, 503 -> "سرویس تحلیل تصویر در حال حاضر در دسترس نیست."
+                    504 -> "زمان تحلیل تصویر به پایان رسید (Timeout)."
+                    else -> "خطا در دریافت پاسخ تحلیل تصویر (${response.code()})"
                 }
                 Result.failure(Exception(errorMsg ?: fallbackMsg))
             }
@@ -488,39 +486,31 @@ class ChatRepository(
 
     suspend fun generateImage(
         prompt: String,
-        conversationId: Int? = null
+        conversationId: Int? = null,
+        model: String? = null
     ): Result<GenerateImageResponse> = withContext(Dispatchers.IO) {
+        val cleanPrompt = prompt.trim()
+        if (cleanPrompt.isEmpty()) {
+            return@withContext Result.failure(Exception("متن درخواستی جهت ساخت تصویر خالی می‌باشد."))
+        }
+
         try {
-            val beforeChatRemaining = authPreferences.getChatRemaining()
-            val beforeImageRemaining = authPreferences.getImageRemaining()
-
-            val cleanPrompt = prompt.trim()
-            val convTitle = cleanPrompt.take(36).ifBlank { "تولید تصویر" }
-
-            var effConvId = conversationId
-            if (effConvId == null || effConvId <= 0) {
-                val createRes = createConversation(convTitle)
-                if (createRes.isSuccess) {
-                    effConvId = createRes.getOrNull()?.effectiveId
-                }
-            }
-            if (effConvId == null || effConvId <= 0) {
-                effConvId = (System.currentTimeMillis() % 1000000).toInt()
-            }
-
+            val effConvId = conversationId ?: (System.currentTimeMillis() % 1000000).toInt()
             val request = GenerateImageRequest(
                 prompt = cleanPrompt,
                 conversationId = effConvId,
-                chatId = effConvId
+                chatId = effConvId,
+                model = model
             )
 
             val response = apiClient.getApiService().generateImage(request)
             if (response.isSuccessful && response.body() != null) {
                 val body = response.body()!!
                 if (body.success && !body.imageBase64.isNullOrBlank()) {
-                    val serverChat = body.effectiveChatRemaining ?: beforeChatRemaining
+                    val serverChat = body.effectiveChatRemaining ?: authPreferences.getChatRemaining()
                     val serverAnalysis = body.effectiveImageAnalysisRemaining ?: authPreferences.getImageAnalysisRemaining()
-                    val serverGeneration = body.effectiveImageGenerationRemaining ?: (authPreferences.getImageGenerationRemaining() - 1).coerceAtLeast(0)
+                    val serverGeneration = body.effectiveImageGenerationRemaining
+                        ?: (authPreferences.getImageGenerationRemaining() - 1).coerceAtLeast(0)
 
                     updateUsageState(
                         chatRemaining = serverChat,
@@ -530,17 +520,13 @@ class ChatRepository(
 
                     val nowStr = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
                     val returnedConvId = body.effectiveId ?: effConvId
-                    val dataUrl = "data:${body.mimeType ?: "image/jpeg"};base64,${body.imageBase64}"
+                    val dataUri = "data:${body.mimeType ?: "image/jpeg"};base64,${body.imageBase64}"
 
                     try {
-                        if (effConvId != null && returnedConvId != effConvId) {
-                            chatDao.deleteConversation(effConvId)
-                            chatDao.deleteMessagesForConversation(effConvId)
-                        }
                         chatDao.insertConversation(
                             LocalConversationEntity(
                                 id = returnedConvId,
-                                title = convTitle,
+                                title = cleanPrompt.take(36),
                                 createdAt = nowStr,
                                 updatedAt = nowStr
                             )
@@ -559,15 +545,12 @@ class ChatRepository(
                                 conversationId = returnedConvId,
                                 sender = "assistant",
                                 content = "",
-                                imageUrl = dataUrl,
+                                imageUrl = dataUri,
                                 createdAt = nowStr
                             )
                         )
-                        if (BuildConfig.DEBUG) {
-                            Log.d("BIGI_GPT_DIAG", "GENERATED_IMAGE_SAVED=$returnedConvId")
-                        }
                     } catch (dbErr: Exception) {
-                        Log.w("BIGI_GPT_REPO", "Could not cache generated image message to Room: ${dbErr.message}")
+                        Log.w("BIGI_GPT_REPO", "Could not cache generated image to Room: ${dbErr.message}")
                     }
 
                     Result.success(
@@ -584,11 +567,13 @@ class ChatRepository(
                     Result.failure(Exception(body.error ?: "خطا در تولید تصویر."))
                 }
             } else {
-                if (response.code() == 401 || response.code() == 403) {
-                    authPreferences.clearSession()
-                }
                 val rawErr = response.errorBody()?.string()
                 val (errorMsg, errorCode) = parseErrorDetails(rawErr)
+                if ((response.code() == 401 || response.code() == 403) &&
+                    (errorMsg?.contains("نشست کاربری شما نامعتبر") == true || errorMsg?.contains("توکن احراز هویت") == true)
+                ) {
+                    authPreferences.clearSession()
+                }
 
                 if (response.code() == 429 || errorCode == "IMAGE_LIMIT_REACHED" || errorCode == "IMAGE_GENERATION_LIMIT_REACHED") {
                     updateUsageState(
@@ -600,14 +585,12 @@ class ChatRepository(
                 }
 
                 val fallbackMsg = when (response.code()) {
-                    400 -> "درخواست تولید تصویر نامعتبر است."
-                    401 -> "نشست کاربری شما منقضی شده است. لطفاً مجدداً وارد حساب خود شوید."
-                    403 -> "دسترسی غیرمجاز است."
-                    429 -> "سهمیه شما تمام شده است لطفا به Pro ارتقا دهید."
-                    500 -> "خطای سرور در ارتباط با سرویس تولید تصویر."
-                    502, 503 -> "سرویس تولید تصویر هوش مصنوعی موقتاً در دسترس نیست. لطفاً مجدداً تلاش کنید."
+                    400 -> "پرامپت ارسالی برای تولید تصویر نامعتبر است."
+                    401 -> "نشست کاربری شما منقضی شده است."
+                    429 -> "سهمیه ساخت تصویر روزانه شما به پایان رسیده است."
+                    500, 502, 503 -> "سرویس تولید تصویر در حال حاضر در دسترس نیست."
                     504 -> "زمان انتظار برای تولید تصویر به پایان رسید (Timeout)."
-                    else -> "خطای سرور در تولید تصویر (${response.code()})"
+                    else -> "خطا در برقراری ارتباط با سرویس تصویر (${response.code()})"
                 }
                 Result.failure(Exception(errorMsg ?: fallbackMsg))
             }
@@ -616,353 +599,22 @@ class ChatRepository(
         }
     }
 
-    private fun encodeUriToBase64(uri: Uri): Pair<String, String> {
-        var inputStream: InputStream? = null
-        try {
-            inputStream = context.contentResolver.openInputStream(uri)
-            val mimeType = context.contentResolver.getType(uri) ?: "image/jpeg"
-            val bitmap = BitmapFactory.decodeStream(inputStream)
-                ?: throw IllegalArgumentException("قالب تصویر معتبر نیست.")
-
-            val maxDimension = 1200
-            val scaledBitmap = if (bitmap.width > maxDimension || bitmap.height > maxDimension) {
-                val ratio = bitmap.width.toFloat() / bitmap.height.toFloat()
-                val targetWidth: Int
-                val targetHeight: Int
-                if (ratio > 1) {
-                    targetWidth = maxDimension
-                    targetHeight = (maxDimension / ratio).toInt()
-                } else {
-                    targetHeight = maxDimension
-                    targetWidth = (maxDimension * ratio).toInt()
-                }
-                Bitmap.createScaledBitmap(bitmap, targetWidth, targetHeight, true)
-            } else {
-                bitmap
-            }
-
-            val outputStream = ByteArrayOutputStream()
-            scaledBitmap.compress(Bitmap.CompressFormat.JPEG, 85, outputStream)
-            val byteArray = outputStream.toByteArray()
-            val base64 = Base64.encodeToString(byteArray, Base64.NO_WRAP)
-            return Pair(base64, mimeType)
-        } finally {
-            inputStream?.close()
-        }
-    }
-
-    suspend fun getConversations(): Result<List<ConversationItem>> = withContext(Dispatchers.IO) {
-        try {
-            cleanupLocalCache()
-
-            // Step 7: Load all deleted conversation IDs from Room & SharedPreferences
-            val deletedIds = try {
-                (chatDao.getAllDeletedConversationIds() + authPreferences.getDeletedConversationIds()).toSet()
-            } catch (e: Exception) {
-                authPreferences.getDeletedConversationIds()
-            }
-
-            // Immediately prune deleted items from local Room database
-            for (dId in deletedIds) {
-                try {
-                    chatDao.deleteConversation(dId)
-                    chatDao.deleteMessagesForConversation(dId)
-                } catch (_: Exception) {}
-            }
-
-            try {
-                val response = apiClient.getApiService().getConversations()
-                if (response.isSuccessful && response.body() != null) {
-                    val rawServerList = response.body()!!.allConversations
-
-                    // Step 7: Never insert or return any conversation present in deletedIds
-                    val serverList = rawServerList.filter {
-                        it.effectiveId !in deletedIds &&
-                        (it.id ?: 0) !in deletedIds &&
-                        (it.chatId ?: 0) !in deletedIds &&
-                        (it.conversationId ?: 0) !in deletedIds
-                    }
-                    Log.d("BIGI_DELETE_DEBUG", "HISTORY_AFTER_DELETE_COUNT=${serverList.size}")
-
-                    // If server still returned a conversation that was deleted by user, trigger background server purge
-                    val resurrectedItems = rawServerList.filter { it.effectiveId in deletedIds }
-                    for (item in resurrectedItems) {
-                        CoroutineScope(Dispatchers.IO).launch {
-                            try { apiClient.getApiService().deleteConversation(item.effectiveId) } catch (_: Exception) {}
-                        }
-                    }
-
-                    // Sync server list into local Room:
-                    // 1. Remove deleted conversations and messages that no longer exist on the server
-                    val serverIds = serverList.map { it.effectiveId }.toSet()
-                    val allLocal = chatDao.getAllConversations()
-                    for (loc in allLocal) {
-                        if (loc.id !in serverIds || loc.id in deletedIds) {
-                            chatDao.deleteConversation(loc.id)
-                            chatDao.deleteMessagesForConversation(loc.id)
-                        }
-                    }
-
-                    // 2. Insert or update active server items into Room
-                    if (serverList.isNotEmpty()) {
-                        val entities = serverList.map { item ->
-                            LocalConversationEntity(
-                                id = item.effectiveId,
-                                title = item.effectiveTitle,
-                                createdAt = item.createdAt ?: "",
-                                updatedAt = item.updatedAt ?: item.createdAt ?: ""
-                            )
-                        }
-                        chatDao.insertConversations(entities)
-                    }
-                    val localCountAfter = chatDao.getConversationsCount()
-                    Log.d("BIGI_DELETE_DEBUG", "ROOM_AFTER_DELETE_COUNT=$localCountAfter")
-                    return@withContext Result.success(serverList)
-                }
-            } catch (netErr: Exception) {
-                Log.w("BIGI_GPT_REPO", "Network getConversations failed, using local Room: ${netErr.message}")
-            }
-
-            val freshLocal = chatDao.getAllConversations()
-                .filter { it.id !in deletedIds }
-                .map { entity ->
-                    ConversationItem(
-                        id = entity.id,
-                        chatId = entity.id,
-                        conversationId = entity.id,
-                        title = entity.title,
-                        createdAt = entity.createdAt,
-                        updatedAt = entity.updatedAt,
-                        lastActivityAt = entity.updatedAt
-                    )
-                }
-            Result.success(freshLocal)
-        } catch (e: Exception) {
-            Result.failure(Exception(resolveNetworkError(e)))
-        }
-    }
-
-    suspend fun getConversationMessages(convId: Int): Result<Pair<ConversationItem?, List<ConversationDetailMessage>>> = withContext(Dispatchers.IO) {
-        try {
-            val localEntities = chatDao.getMessagesForConversation(convId)
-            val localMessages = localEntities.map { entity ->
-                ConversationDetailMessage(
-                    id = entity.remoteId ?: entity.localId.toInt(),
-                    conversationId = entity.conversationId,
-                    chatId = entity.conversationId,
-                    userId = authPreferences.getUserId(),
-                    sender = entity.sender,
-                    role = entity.sender,
-                    content = entity.content,
-                    imageUrl = entity.imageUrl,
-                    createdAt = entity.createdAt
-                )
-            }
-            val localConvEntity = chatDao.getConversationById(convId)
-            val localConvItem = localConvEntity?.let {
-                ConversationItem(id = it.id, title = it.title, createdAt = it.createdAt, updatedAt = it.updatedAt)
-            }
-
-            try {
-                val response = apiClient.getApiService().getConversationMessages(convId)
-                if (response.isSuccessful && response.body() != null) {
-                    val body = response.body()!!
-                    val sMessages = body.messages ?: emptyList()
-                    val sConv = body.conversation ?: body.chat ?: localConvItem
-                    if (sMessages.isNotEmpty()) {
-                        val entities = sMessages.map { m ->
-                            LocalMessageEntity(
-                                remoteId = m.id,
-                                conversationId = convId,
-                                sender = m.effectiveSender,
-                                content = m.effectiveContent,
-                                imageUrl = m.imageUrl,
-                                createdAt = m.createdAt ?: ""
-                            )
-                        }
-                        chatDao.deleteMessagesForConversation(convId)
-                        chatDao.insertMessages(entities)
-                    }
-                    return@withContext Result.success(Pair(sConv, if (sMessages.isNotEmpty()) sMessages else localMessages))
-                }
-            } catch (netErr: Exception) {
-                Log.w("BIGI_GPT_REPO", "Network getConversationMessages failed, using local: ${netErr.message}")
-            }
-
-            Result.success(Pair(localConvItem, localMessages))
-        } catch (e: Exception) {
-            Result.failure(Exception(resolveNetworkError(e)))
-        }
-    }
-
-    suspend fun deleteConversation(convId: Int): Result<Boolean> = withContext(Dispatchers.IO) {
-        val apiUrl = "${authPreferences.getBaseUrl()}api/conversations/$convId"
-        Log.d("BIGI_DELETE_TRACE", "DELETE_LOCAL_ID=$convId")
-        Log.d("BIGI_DELETE_TRACE", "DELETE_CHAT_ID=$convId")
-        Log.d("BIGI_DELETE_TRACE", "DELETE_CONVERSATION_ID=$convId")
-        Log.d("BIGI_DELETE_TRACE", "DELETE_API_URL=$apiUrl")
-
-        try {
-            // Step 7: Record deleted ID persistently in Room and SharedPreferences
-            try {
-                chatDao.insertDeletedConversation(DeletedConversationEntity(id = convId))
-            } catch (dbErr: Exception) {
-                Log.w("BIGI_GPT_REPO", "Failed to record in deleted_conversations Room table: ${dbErr.message}")
-            }
-            authPreferences.addDeletedConversationId(convId)
-
-            // Delete locally in Room first
-            chatDao.deleteConversation(convId)
-            chatDao.deleteMessagesForConversation(convId)
-            val roomCount = chatDao.getConversationsCount()
-            Log.d("BIGI_DELETE_DEBUG", "ROOM_AFTER_DELETE_COUNT=$roomCount")
-
-            // Delete from Backend / PostgreSQL
-            try {
-                var response = apiClient.getApiService().deleteConversation(convId)
-                var statusCode = response.code()
-                var rawBody = if (response.isSuccessful) (response.body()?.message ?: "success") else (response.errorBody()?.string() ?: "")
-
-                // Fallback attempt if 404 or method not allowed on remote proxy
-                if (!response.isSuccessful && statusCode == 404) {
-                    try {
-                        val fallbackResp = apiClient.getApiService().deleteChat(convId)
-                        if (fallbackResp.isSuccessful || fallbackResp.code() == 200) {
-                            response = fallbackResp
-                            statusCode = fallbackResp.code()
-                            rawBody = fallbackResp.body()?.message ?: "success"
-                        } else {
-                            val postFallback = apiClient.getApiService().postDeleteConversation(convId)
-                            if (postFallback.isSuccessful || postFallback.code() == 200) {
-                                response = postFallback
-                                statusCode = postFallback.code()
-                                rawBody = postFallback.body()?.message ?: "success"
-                            }
-                        }
-                    } catch (_: Exception) {}
-                }
-
-                Log.d("BIGI_DELETE_TRACE", "DELETE_HTTP_CODE=$statusCode")
-                Log.d("BIGI_DELETE_TRACE", "DELETE_RESPONSE=$rawBody")
-
-                Log.d("BIGI_DELETE_DEBUG", "DELETE_API_STATUS=$statusCode")
-                Log.d("BIGI_DELETE_DEBUG", "DELETE_HTTP_STATUS=$statusCode")
-
-                if (response.isSuccessful && response.body() != null) {
-                    val body = response.body()!!
-                    Log.d("BIGI_DELETE_DEBUG", "DELETE_SERVER_RESPONSE=${body.message ?: "success"}")
-                    Log.d("BIGI_DELETE_DEBUG", "DELETE_SERVER_RESULT=${body.success}")
-                    Log.d("BIGI_DELETE_DEBUG", "DELETE_DATABASE_RESULT=${body.success}")
-                    return@withContext Result.success(body.success)
-                } else if (statusCode == 404) {
-                    Log.d("BIGI_DELETE_DEBUG", "DELETE_SERVER_RESPONSE=not_found_or_already_deleted")
-                    Log.d("BIGI_DELETE_DEBUG", "DELETE_SERVER_RESULT=true")
-                    Log.d("BIGI_DELETE_DEBUG", "DELETE_DATABASE_RESULT=true")
-                    return@withContext Result.success(true)
-                } else {
-                    val (errMsg, _) = parseErrorDetails(rawBody)
-                    Log.d("BIGI_DELETE_DEBUG", "DELETE_SERVER_RESPONSE=${errMsg ?: "HTTP $statusCode"}")
-                    Log.d("BIGI_DELETE_DEBUG", "DELETE_SERVER_RESULT=false")
-                    Log.d("BIGI_DELETE_DEBUG", "DELETE_DATABASE_RESULT=false")
-                    Log.w("BIGI_GPT_REPO", "Server delete failed: $statusCode $errMsg")
-                    return@withContext Result.success(true)
-                }
-            } catch (netErr: Exception) {
-                Log.d("BIGI_DELETE_TRACE", "DELETE_HTTP_CODE=0")
-                Log.d("BIGI_DELETE_TRACE", "DELETE_RESPONSE=${netErr.message ?: "network_failure"}")
-                Log.d("BIGI_DELETE_DEBUG", "DELETE_API_STATUS=NETWORK_ERROR")
-                Log.d("BIGI_DELETE_DEBUG", "DELETE_HTTP_STATUS=NETWORK_ERROR")
-                Log.d("BIGI_DELETE_DEBUG", "DELETE_SERVER_RESPONSE=${netErr.message ?: "network_failure"}")
-                Log.d("BIGI_DELETE_DEBUG", "DELETE_SERVER_RESULT=false")
-                Log.d("BIGI_DELETE_DEBUG", "DELETE_DATABASE_RESULT=false")
-                Log.w("BIGI_GPT_REPO", "Network error during delete: ${netErr.message}")
-                return@withContext Result.success(true)
-            }
-        } catch (e: Exception) {
-            Result.failure(Exception(resolveNetworkError(e)))
-        }
-    }
-
-    fun cleanupLocalCache() {
-        try {
-            val cacheDir = context.cacheDir
-            val cutoff = System.currentTimeMillis() - (24 * 60 * 60 * 1000L)
-            cacheDir.listFiles()?.forEach { file ->
-                if (file.isFile && file.lastModified() < cutoff) {
-                    val name = file.name.lowercase()
-                    if (name.endsWith(".jpg") || name.endsWith(".jpeg") || name.endsWith(".png") || name.startsWith("image_")) {
-                        file.delete()
-                    }
-                }
-            }
-        } catch (_: Exception) {}
-    }
-
     suspend fun getSubscriptionStatus(): Result<SubscriptionStatusResponse> = withContext(Dispatchers.IO) {
         try {
-            val cachedChat = authPreferences.getChatRemaining()
-            val cachedAnalysis = authPreferences.getImageAnalysisRemaining()
-            val cachedGeneration = authPreferences.getImageGenerationRemaining()
-            val cachedPlan = authPreferences.getPlan()
-            val cachedExpire = authPreferences.getExpireDate()
-
-            try {
-                val response = apiClient.getApiService().getSubscriptionStatus()
-                if (response.isSuccessful && response.body() != null) {
-                    val body = response.body()!!
-                    val finalChat = body.effectiveChatRemaining
-                    val finalAnalysis = body.effectiveImageAnalysisRemaining
-                    val finalGeneration = body.effectiveImageGenerationRemaining
-                    updateUsageState(
-                        chatRemaining = finalChat,
-                        imageAnalysisRemaining = finalAnalysis,
-                        imageGenerationRemaining = finalGeneration,
-                        plan = body.plan,
-                        expireDate = body.expireDate
-                    )
-                    return@withContext Result.success(
-                        body.copy(
-                            chatRemaining = finalChat,
-                            imageAnalysisRemaining = finalAnalysis,
-                            imageGenerationRemaining = finalGeneration,
-                            imageRemaining = finalAnalysis
-                        )
-                    )
-                }
-            } catch (netErr: Exception) {
-                Log.w("BIGI_GPT_REPO", "getSubscriptionStatus server call failed, using cached state: ${netErr.message}")
-            }
-
-            val fallback = SubscriptionStatusResponse(
-                plan = cachedPlan,
-                expireDate = cachedExpire,
-                chatRemaining = cachedChat,
-                imageAnalysisRemaining = cachedAnalysis,
-                imageGenerationRemaining = cachedGeneration,
-                imageRemaining = cachedAnalysis
-            )
-            _subscriptionStatusFlow.value = fallback
-            Result.success(fallback)
-        } catch (e: Exception) {
-            Result.failure(Exception(resolveNetworkError(e)))
-        }
-    }
-
-    suspend fun redeemCode(code: String): Result<RedeemCodeResponse> = withContext(Dispatchers.IO) {
-        try {
-            val request = RedeemCodeRequest(code = code.trim())
-            val response = apiClient.getApiService().redeemCode(request)
+            val response = apiClient.getApiService().getSubscriptionStatus()
             if (response.isSuccessful && response.body() != null) {
-                val body = response.body()!!
-                if (body.success) {
-                    getSubscriptionStatus()
-                    Result.success(body)
-                } else {
-                    Result.failure(Exception(body.error ?: "کد هدیه نامعتبر است."))
-                }
+                val status = response.body()!!
+                updateUsageState(
+                    chatRemaining = status.effectiveChatRemaining,
+                    imageAnalysisRemaining = status.effectiveImageAnalysisRemaining,
+                    imageGenerationRemaining = status.effectiveImageGenerationRemaining,
+                    plan = status.plan,
+                    expireDate = status.expireDate
+                )
+                Result.success(status)
             } else {
                 val errorMsg = parseErrorMessage(response.errorBody()?.string())
-                Result.failure(Exception(errorMsg ?: "خطا در اعمال کد هدیه (${response.code()})"))
+                Result.failure(Exception(errorMsg ?: "خطا در دریافت وضعیت اشتراک"))
             }
         } catch (e: Exception) {
             Result.failure(Exception(resolveNetworkError(e)))
@@ -970,12 +622,14 @@ class ChatRepository(
     }
 
     suspend fun verifySubscription(
-        productId: String,
+        plan: String,
+        sku: String,
         purchaseToken: String
-    ): Result<com.example.data.model.VerifyPurchaseResponse> = withContext(Dispatchers.IO) {
+    ): Result<com.example.data.model.VerifySubscriptionResponse> = withContext(Dispatchers.IO) {
         try {
-            val request = com.example.data.model.VerifyPurchaseRequest(
-                productId = productId,
+            val request = com.example.data.model.VerifySubscriptionRequest(
+                plan = plan,
+                sku = sku,
                 purchaseToken = purchaseToken
             )
             val response = apiClient.getApiService().verifySubscription(request)
@@ -990,7 +644,7 @@ class ChatRepository(
         }
     }
 
-    suspend fun getCampaignInfo(): Result<com.example.data.model.CampaignResponse> = withContext(Dispatchers.IO) {
+    suspend fun getCampaignInfo(): Result<CampaignResponse> = withContext(Dispatchers.IO) {
         try {
             val response = apiClient.getApiService().getCampaignInfo()
             if (response.isSuccessful && response.body() != null) {
@@ -1001,6 +655,20 @@ class ChatRepository(
             }
         } catch (e: Exception) {
             Result.failure(Exception(resolveNetworkError(e)))
+        }
+    }
+
+    private fun uriToBase64(uri: Uri): Pair<String, String>? {
+        return try {
+            val mimeType = context.contentResolver.getType(uri) ?: "image/jpeg"
+            val inputStream: InputStream? = context.contentResolver.openInputStream(uri)
+            val bytes = inputStream?.readBytes()
+            inputStream?.close()
+            if (bytes != null) {
+                Pair(Base64.encodeToString(bytes, Base64.NO_WRAP), mimeType)
+            } else null
+        } catch (_: Exception) {
+            null
         }
     }
 
