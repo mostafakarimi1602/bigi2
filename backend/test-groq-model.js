@@ -21,23 +21,16 @@ assert.strictEqual(
 );
 console.log('✅ Test 2 passed: Runtime changes to process.env.GROQ_MODEL are immediately picked up without caching');
 
-// Test 3: When GROQ_MODEL is unset or empty, getChatModel() throws a clear configuration error and DOES NOT fallback to any hardcoded model
+// Test 3: When GROQ_MODEL is unset or empty, getChatModel() falls back safely to openai/gpt-oss-120b
 delete process.env.GROQ_MODEL;
 delete process.env.GROQ_CHAT_MODEL;
 
-let errorThrown = false;
-try {
-  groqService.getChatModel();
-} catch (err) {
-  errorThrown = true;
-  assert(
-    err.message.includes('GROQ_MODEL environment variable is not configured'),
-    `Expected clear error message, got: ${err.message}`
-  );
-  assert.strictEqual(err.statusCode, 500);
-}
-assert.strictEqual(errorThrown, true, 'Should throw error when GROQ_MODEL is missing');
-console.log('✅ Test 3 passed: Unset GROQ_MODEL throws clear configuration error without falling back');
+assert.strictEqual(
+  groqService.getChatModel(),
+  'openai/gpt-oss-120b',
+  'getChatModel() should fallback to default openai/gpt-oss-120b when env variable is missing'
+);
+console.log('✅ Test 3 passed: Unset GROQ_MODEL safely falls back to openai/gpt-oss-120b');
 
 // Test 4: Verify no hardcoded llama-3.3-70b-versatile in groqService source
 const fs = require('fs');
@@ -58,21 +51,14 @@ assert.strictEqual(
 );
 console.log('✅ Test 5 passed: GROQ_VISION_MODEL=qwen/qwen3.8-27b successfully read from process.env');
 
-// Test 6: When GROQ_VISION_MODEL is unset or empty, getVisionModel() throws clear 500 configuration error
+// Test 6: When GROQ_VISION_MODEL is unset or empty, getVisionModel() safely falls back to qwen/qwen3.8-27b
 delete process.env.GROQ_VISION_MODEL;
-let visionErrorThrown = false;
-try {
-  groqService.getVisionModel();
-} catch (err) {
-  visionErrorThrown = true;
-  assert(
-    err.message.includes('GROQ_VISION_MODEL environment variable is not configured'),
-    `Expected clear vision error message, got: ${err.message}`
-  );
-  assert.strictEqual(err.statusCode, 500);
-}
-assert.strictEqual(visionErrorThrown, true, 'Should throw error when GROQ_VISION_MODEL is missing');
-console.log('✅ Test 6 passed: Unset GROQ_VISION_MODEL throws clear configuration error without falling back');
+assert.strictEqual(
+  groqService.getVisionModel(),
+  'qwen/qwen3.8-27b',
+  'getVisionModel() should fallback to default qwen/qwen3.8-27b when env variable is missing'
+);
+console.log('✅ Test 6 passed: Unset GROQ_VISION_MODEL safely falls back to qwen/qwen3.8-27b');
 
 // Test 7: Verify no active reference to old vision model in backend codebase
 const renderYaml = fs.readFileSync(path.join(__dirname, 'render.yaml'), 'utf8');

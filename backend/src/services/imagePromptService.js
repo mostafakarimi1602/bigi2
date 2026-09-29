@@ -81,7 +81,7 @@ Transform their edit request into a precise English description of the modified 
       .replace(/\s*```$/i, '')
       .replace(/^"(.*)"$/s, '$1')
       .replace(/^'(.*)'$/s, '$1')
-      .replace(/^(Prompt|Image Prompt|Generated Prompt):\s*/i, '')
+      .replace(/^(Here is your prompt|Here's your prompt|Here is the prompt|Here's the prompt|Prompt|Image Prompt|Generated Prompt|English Prompt):\s*/i, '')
       .trim();
 
     // If Groq API key is unconfigured and returns the system-guide placeholder

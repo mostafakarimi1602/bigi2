@@ -18,10 +18,11 @@ const {
   analyzeImageWithGroq,
   DEFAULT_SYSTEM_PROMPT
 } = require('../services/groqService');
-const { detectUserIntent } = require('../services/intentDetectionService');
+const { detectUserIntent, classifyUserIntent } = require('../services/intentDetectionService');
 const { generateImagePrompt } = require('../services/imagePromptService');
 const { generateImage } = require('../services/cloudflareImageService');
 const usageService = require('../services/usageService');
+const subscriptionService = require('../services/subscriptionService');
 
 const router = express.Router();
 
@@ -406,9 +407,9 @@ router.post('/', authenticateToken, checkChatLimit, async (req, res) => {
           }
 
           const dataUri = `data:${imageResult.mime_type};base64,${imageResult.image_base64}`;
-          const assistantReplyText = `تصویر تولید شده برای: "${userPrompt}"`;
+          const assistantReplyText = '';
 
-          // Save assistant message to DB (NO MODEL NAME per Section 8)
+          // Save assistant message to DB (NO MODEL NAME per Section 8, purely the image)
           try {
             await db.saveMessage({
               conversation_id: effectiveConvId,
@@ -416,7 +417,7 @@ router.post('/', authenticateToken, checkChatLimit, async (req, res) => {
               user_id: userId,
               sender: 'assistant',
               role: 'assistant',
-              content: assistantReplyText,
+              content: '',
               image_url: dataUri
             });
             if (effectiveConvId) {
@@ -435,9 +436,9 @@ router.post('/', authenticateToken, checkChatLimit, async (req, res) => {
             message: {
               role: 'assistant',
               sender: 'assistant',
-              content: assistantReplyText
+              content: ''
             },
-            reply: assistantReplyText,
+            reply: '',
             prompt: userPrompt,
             revised_prompt: englishPrompt,
             image_base64: imageResult.image_base64,

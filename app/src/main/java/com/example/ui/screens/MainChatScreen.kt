@@ -157,6 +157,7 @@ fun MainChatScreen(
     inputText: String,
     attachedImageUri: Uri?,
     isSending: Boolean,
+    isGeneratingImage: Boolean = false,
     errorMessage: String?,
     onInputTextChange: (String) -> Unit,
     onPromptSelected: (String) -> Unit = {},
@@ -1108,7 +1109,10 @@ fun MainChatScreen(
                             if (isSending) {
                                 item {
                                     val lastMessageHasImage = messages.lastOrNull()?.localImageUri != null
-                                    AiTypingIndicator(isAnalyzingImage = lastMessageHasImage)
+                                    AiTypingIndicator(
+                                        isAnalyzingImage = lastMessageHasImage,
+                                        isGeneratingImage = isGeneratingImage
+                                    )
                                 }
                             }
                         }
@@ -1454,7 +1458,7 @@ fun ChatMessageItem(
                         val prompt = editPromptInput.trim()
                         if (prompt.isNotBlank()) {
                             showEditDialog = false
-                            onEditImage("ویرایش تصویر: $prompt")
+                            onEditImage(prompt)
                             editPromptInput = ""
                         } else {
                             Toast.makeText(context, "لطفاً توضیحات تغییرات را وارد کنید.", Toast.LENGTH_SHORT).show()
@@ -1664,16 +1668,20 @@ fun ChatMessageItem(
                     }
                 }
 
-                // Render Message with Markdown and Code Block support
-                FormattedMessageContent(
-                    text = message.text,
-                    isUser = isUser
-                )
+                // Render Message with Markdown and Code Block support (only if non-blank, or if message has no image)
+                val cleanText = message.text.trim()
+                val shouldShowText = cleanText.isNotBlank() && (!hasImage || isUser)
 
-                Spacer(modifier = Modifier.height(6.dp))
+                if (shouldShowText) {
+                    FormattedMessageContent(
+                        text = cleanText,
+                        isUser = isUser
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                }
 
                 // Footer row with copy button
-                if (!isUser) {
+                if (!isUser && shouldShowText) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.End,
@@ -1826,7 +1834,8 @@ fun MarkdownTextSegment(
 
 @Composable
 fun AiTypingIndicator(
-    isAnalyzingImage: Boolean = false
+    isAnalyzingImage: Boolean = false,
+    isGeneratingImage: Boolean = false
 ) {
     val transition = rememberInfiniteTransition(label = "dots")
     val alpha1 by transition.animateFloat(
@@ -1845,7 +1854,11 @@ fun AiTypingIndicator(
         label = "dot3"
     )
 
-    val statusText = if (isAnalyzingImage) "BIGI GPT در حال تحلیل تصویر..." else "BIGI GPT در حال تفکر..."
+    val statusText = when {
+        isGeneratingImage -> "BIGI GPT در حال تولید تصویر..."
+        isAnalyzingImage -> "BIGI GPT در حال تحلیل تصویر..."
+        else -> "BIGI GPT در حال تفکر..."
+    }
 
     Row(
         verticalAlignment = Alignment.CenterVertically,

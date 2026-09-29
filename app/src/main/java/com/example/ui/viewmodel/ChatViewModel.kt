@@ -21,6 +21,7 @@ data class ChatUiState(
     val inputText: String = "",
     val attachedImageUri: Uri? = null,
     val isSending: Boolean = false,
+    val isGeneratingImage: Boolean = false,
     val errorMessage: String? = null,
     val currentBaseUrl: String = "",
     val activeConversationId: Int? = null,
@@ -225,7 +226,7 @@ class ChatViewModel(
         val convIdToSend = _uiState.value.activeConversationId
         val userMessage = UiChatMessage(
             sender = MessageSender.USER,
-            text = "🎨 ساخت تصویر: $promptText",
+            text = promptText,
             isSending = false
         )
 
@@ -235,6 +236,7 @@ class ChatViewModel(
                 inputText = "",
                 attachedImageUri = null,
                 isSending = true,
+                isGeneratingImage = true,
                 errorMessage = null
             )
         }
@@ -248,7 +250,7 @@ class ChatViewModel(
             result.onSuccess { response ->
                 val aiMessage = UiChatMessage(
                     sender = MessageSender.AI,
-                    text = "تصویر با موفقیت تولید شد ✨",
+                    text = "",
                     generatedImageBase64 = response.imageBase64,
                     imageUrl = "data:${response.mimeType ?: "image/jpeg"};base64,${response.imageBase64}",
                     modelBadge = null
@@ -275,6 +277,7 @@ class ChatViewModel(
                     current.copy(
                         messages = current.messages + aiMessage,
                         isSending = false,
+                        isGeneratingImage = false,
                         activeConversationId = effectiveId ?: current.activeConversationId,
                         subscriptionStatus = updatedSub
                     )
@@ -288,6 +291,7 @@ class ChatViewModel(
                 _uiState.update {
                     it.copy(
                         isSending = false,
+                        isGeneratingImage = false,
                         errorMessage = error.message ?: "خطا در تولید تصویر.",
                         isSessionExpired = isExpired
                     )
@@ -296,27 +300,12 @@ class ChatViewModel(
         }
     }
 
-    private fun isExplicitImagePrompt(text: String): Boolean {
-        val t = text.trim()
-        val lower = t.lowercase()
-        return t.endsWith("بساز") || t.endsWith("بکش") || t.endsWith("طراحی کن") ||
-               t.startsWith("تصویر ") || t.startsWith("عکس ") || t.startsWith("نقاشی ") ||
-               lower.startsWith("draw ") || lower.startsWith("generate image") || lower.startsWith("paint ") ||
-               t.contains("تصویر بساز") || t.contains("عکس بساز")
-    }
-
     fun sendMessage() {
         val text = _uiState.value.inputText.trim()
         val imageUri = _uiState.value.attachedImageUri
 
         if (text.isEmpty() && imageUri == null) return
         if (_uiState.value.isSending) return // Prevent concurrent/duplicate sending
-
-        // If user typed an explicit image generation command with no attached image, route to generateImage
-        if (imageUri == null && isExplicitImagePrompt(text)) {
-            generateImage(text)
-            return
-        }
 
         // Pre-check quota on client side
         val currentStatus = _uiState.value.subscriptionStatus
@@ -374,10 +363,13 @@ class ChatViewModel(
             )
 
             result.onSuccess { response ->
-                val aiText = response.reply ?: response.message?.content ?: "پاسخی دریافت نشد."
+                val hasGeneratedImage = !response.effectiveImageBase64.isNullOrBlank()
+                val aiText = if (hasGeneratedImage) "" else (response.reply ?: response.message?.content ?: "پاسخی دریافت نشد.")
                 val aiMessage = UiChatMessage(
                     sender = MessageSender.AI,
                     text = aiText,
+                    generatedImageBase64 = response.effectiveImageBase64,
+                    imageUrl = if (hasGeneratedImage) "data:${response.effectiveMimeType};base64,${response.effectiveImageBase64}" else null,
                     modelBadge = null
                 )
                 val effectiveId = response.effectiveId ?: convIdToSend

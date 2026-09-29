@@ -129,7 +129,7 @@ async function runComprehensiveAudit() {
   const usageUser = 2002;
   const initial = await usageService.getRemaining(usageUser);
   assert.strictEqual(initial.chatRemaining, 100, 'Initial free chat quota must be 100');
-  assert.strictEqual(initial.imageRemaining, 6, 'Initial free image quota must be 6');
+  assert.strictEqual(initial.imageRemaining, 8, 'Initial free image quota must be 8');
 
   // Record 1 chat usage
   const afterChat = await usageService.recordSuccessUsage(usageUser, 'chat');
@@ -138,7 +138,7 @@ async function runComprehensiveAudit() {
 
   // Record 1 image usage
   const afterImage = await usageService.recordSuccessUsage(usageUser, 'image');
-  assert.strictEqual(afterImage.imageRemaining, 5, 'Image quota must decrement to 5');
+  assert.strictEqual(afterImage.imageRemaining, 7, 'Image quota must decrement to 7');
   assert.strictEqual(afterImage.imageUsed, 1, 'Image used must be 1');
   console.log('✅ Test 4 Passed: Usage counters decrement accurately.\n');
 

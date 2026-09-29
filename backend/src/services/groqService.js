@@ -6,45 +6,30 @@ const DEFAULT_SYSTEM_PROMPT = process.env.AI_SYSTEM_PROMPT || 'You are BIGI GPT,
 const GROQ_TIMEOUT_MS = parseInt(process.env.GROQ_TIMEOUT_MS, 10) || 35000;
 const GROQ_VISION_TIMEOUT_MS = parseInt(process.env.GROQ_VISION_TIMEOUT_MS, 10) || 45000;
 
-// Log configured models at startup without revealing any secrets
-if (process.env.GROQ_MODEL) {
-  console.log(`🤖 Groq chat model configured: ${process.env.GROQ_MODEL}`);
-} else {
-  console.warn('⚠️ GROQ_MODEL environment variable is not configured');
-}
+const DEFAULT_CHAT_MODEL = 'openai/gpt-oss-120b';
+const DEFAULT_VISION_MODEL = 'qwen/qwen3.8-27b';
 
-if (process.env.GROQ_VISION_MODEL) {
-  console.log(`🤖 Groq vision model configured: ${process.env.GROQ_VISION_MODEL}`);
-} else {
-  console.warn('⚠️ GROQ_VISION_MODEL environment variable is not configured');
-}
+// Log configured models at startup without revealing any secrets
+const configuredChatModel = process.env.GROQ_MODEL ? process.env.GROQ_MODEL.trim() : DEFAULT_CHAT_MODEL;
+console.log(`🤖 Groq chat model configured: ${configuredChatModel}`);
+
+const configuredVisionModel = process.env.GROQ_VISION_MODEL ? process.env.GROQ_VISION_MODEL.trim() : DEFAULT_VISION_MODEL;
+console.log(`🤖 Groq vision model configured: ${configuredVisionModel}`);
 
 /**
- * Returns the configured Groq chat model from process.env.GROQ_MODEL.
- * Throws a clear configuration error if GROQ_MODEL is missing.
+ * Returns the configured Groq chat model from process.env.GROQ_MODEL or fallback to default.
  */
 function getChatModel() {
   const model = process.env.GROQ_MODEL ? process.env.GROQ_MODEL.trim() : '';
-  if (!model) {
-    const error = new Error('GROQ_MODEL environment variable is not configured. Please set GROQ_MODEL in your Render Environment Variables (e.g. GROQ_MODEL=openai/gpt-oss-120b).');
-    error.statusCode = 500;
-    throw error;
-  }
-  return model;
+  return model || DEFAULT_CHAT_MODEL;
 }
 
 /**
- * Returns the configured Groq vision model from process.env.GROQ_VISION_MODEL.
- * Throws a clear configuration error if GROQ_VISION_MODEL is missing.
+ * Returns the configured Groq vision model from process.env.GROQ_VISION_MODEL or fallback to default.
  */
 function getVisionModel() {
   const model = process.env.GROQ_VISION_MODEL ? process.env.GROQ_VISION_MODEL.trim() : '';
-  if (!model) {
-    const error = new Error('GROQ_VISION_MODEL environment variable is not configured. Please set GROQ_VISION_MODEL in your Render Environment Variables (e.g. GROQ_VISION_MODEL=qwen/qwen3.8-27b).');
-    error.statusCode = 500;
-    throw error;
-  }
-  return model;
+  return model || DEFAULT_VISION_MODEL;
 }
 
 /**
@@ -75,10 +60,11 @@ async function callGroqChat(messages, options = {}) {
     max_tokens
   };
 
-  // If reasoning_format is specified (or for models like Qwen/DeepSeek), disable internal reasoning output
-  if (options.reasoning_format) {
+  // Only pass reasoning_format if explicitly supported by model family (e.g. Qwen or DeepSeek-R1)
+  // Never pass reasoning_format to openai/gpt-oss models as Groq strictly rejects it with 400 Bad Request
+  if (options.reasoning_format && (model.toLowerCase().includes('qwen') || model.toLowerCase().includes('deepseek'))) {
     payload.reasoning_format = options.reasoning_format;
-  } else if (model.toLowerCase().includes('qwen') || model.toLowerCase().includes('deepseek')) {
+  } else if ((model.toLowerCase().includes('qwen') || model.toLowerCase().includes('deepseek')) && !model.toLowerCase().includes('gpt-oss')) {
     payload.reasoning_format = 'hidden';
   }
 

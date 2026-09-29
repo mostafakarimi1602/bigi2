@@ -171,7 +171,7 @@ class SubscriptionAndBillingRobolectricTest {
         val initialState = SubscriptionUiState()
         assertEquals("FREE", initialState.currentPlan)
         assertEquals(100, initialState.chatRemaining)
-        assertEquals(6, initialState.imageRemaining)
+        assertEquals(8, initialState.imageRemaining)
         assertEquals(false, initialState.isPremium)
         assertEquals(false, initialState.isExpired)
         assertEquals(false, initialState.isPurchaseInProgress)

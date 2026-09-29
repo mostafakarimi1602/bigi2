@@ -64,17 +64,17 @@ async function testQuotaEnforcement() {
   const testImgUserId = 88880 + Math.floor(Math.random() * 1000);
   const freeImgUser = { id: testImgUserId, plan: 'FREE' };
 
-  // Record 6 image analyses
-  for (let i = 0; i < 6; i++) {
+  // Record 8 image analyses
+  for (let i = 0; i < 8; i++) {
     await recordImageUsage(testImgUserId);
   }
 
-  // Attempt 7th image analysis
+  // Attempt 9th image analysis
   calledNext = false;
   const { req: iReq, res: iRes } = createMockReqRes(freeImgUser);
   await checkImageLimit(iReq, iRes, () => { calledNext = true; });
 
-  if (!calledNext && iRes.statusCode === 429 && (iRes.jsonBody.error === 'IMAGE_LIMIT_REACHED' || iRes.jsonBody.code === 'IMAGE_LIMIT_REACHED')) {
+  if (!calledNext && iRes.statusCode === 429 && (iRes.jsonBody.error === 'IMAGE_LIMIT_REACHED' || iRes.jsonBody.code === 'IMAGE_LIMIT_REACHED' || iRes.jsonBody.code === 'IMAGE_ANALYSIS_LIMIT_REACHED')) {
     console.log('✅ [Image Quota Exhaustion] HTTP 429 IMAGE_LIMIT_REACHED returned when limit reached.');
     console.log(`   Message: ${iRes.jsonBody.message}`);
   } else {

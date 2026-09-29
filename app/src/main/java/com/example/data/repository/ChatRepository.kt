@@ -211,14 +211,16 @@ class ChatRepository(
             val response = apiClient.getApiService().sendChatMessage(request)
             if (response.isSuccessful && response.body() != null) {
                 val body = response.body()!!
-                val content = body.message?.content ?: body.reply
-                if (body.success && !content.isNullOrBlank()) {
+                val content = body.message?.content ?: body.reply ?: ""
+                val hasImage = !body.effectiveImageBase64.isNullOrBlank()
+                if (body.success && (content.isNotBlank() || hasImage)) {
                     val isImage = imageUri != null
                     val serverChat = body.effectiveChatRemaining
-                        ?: if (!isImage) (beforeChatRemaining - 1).coerceAtLeast(0) else beforeChatRemaining
+                        ?: if (!isImage && !hasImage) (beforeChatRemaining - 1).coerceAtLeast(0) else beforeChatRemaining
                     val serverAnalysis = body.effectiveImageAnalysisRemaining
                         ?: if (isImage) (authPreferences.getImageAnalysisRemaining() - 1).coerceAtLeast(0) else authPreferences.getImageAnalysisRemaining()
-                    val serverGeneration = body.effectiveImageGenerationRemaining ?: authPreferences.getImageGenerationRemaining()
+                    val serverGeneration = body.effectiveImageGenerationRemaining
+                        ?: if (hasImage) (authPreferences.getImageGenerationRemaining() - 1).coerceAtLeast(0) else authPreferences.getImageGenerationRemaining()
 
                     if (BuildConfig.DEBUG) {
                         Log.d("BIGI_GPT_DIAG", "BEFORE_CHAT_REMAINING=$beforeChatRemaining")
@@ -234,6 +236,9 @@ class ChatRepository(
                     // Persist to local Room database for resilient offline/kill retrieval
                     val nowStr = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
                     val returnedConvId = body.effectiveId ?: effConvId
+                    val assistantImageUrl = if (hasImage) {
+                        "data:${body.effectiveMimeType};base64,${body.effectiveImageBase64}"
+                    } else null
 
                     try {
                         if (effConvId != null && returnedConvId != effConvId) {
@@ -264,8 +269,8 @@ class ChatRepository(
                             LocalMessageEntity(
                                 conversationId = returnedConvId,
                                 sender = "assistant",
-                                content = content,
-                                imageUrl = null,
+                                content = if (hasImage) "" else content,
+                                imageUrl = assistantImageUrl,
                                 createdAt = nowStr
                             )
                         )
@@ -553,7 +558,7 @@ class ChatRepository(
                             LocalMessageEntity(
                                 conversationId = returnedConvId,
                                 sender = "assistant",
-                                content = cleanPrompt,
+                                content = "",
                                 imageUrl = dataUrl,
                                 createdAt = nowStr
                             )

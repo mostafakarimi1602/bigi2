@@ -120,6 +120,7 @@ fun AppNavigation(
                         inputText = chatState.inputText,
                         attachedImageUri = chatState.attachedImageUri,
                         isSending = chatState.isSending,
+                        isGeneratingImage = chatState.isGeneratingImage,
                         errorMessage = chatState.errorMessage,
                         onInputTextChange = { chatViewModel.onInputTextChange(it) },
                         onPromptSelected = { chatViewModel.onPromptSelected(it) },

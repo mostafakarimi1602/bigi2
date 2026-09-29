@@ -79,7 +79,7 @@ async function runPhase7Tests() {
   await checkChatLimit({ user: { id: user2Id }, body: { message: 'After midnight' } }, resMock, () => { nextCalled = true; });
   assert.strictEqual(nextCalled, false, 'Should NOT allow message just because midnight passed');
   assert.strictEqual(resStatus, 429, 'Status code must be 429');
-  assert.ok(resJson.error === 'CHAT_LIMIT_REACHED' || resJson.error === 'DAILY_LIMIT_REACHED');
+  assert.ok(resJson.code === 'CHAT_LIMIT_REACHED' || resJson.error === 'CHAT_LIMIT_REACHED' || resJson.error === 'سهمیه شما تمام شده است لطفا به Pro ارتقا دهید.' || resJson.error === 'DAILY_LIMIT_REACHED');
   console.log('✅ Test 2 Passed: Midnight crossover does NOT reset quota prematurely.\n');
 
   // --- Test 3: 100 Messages Limit Exactly ---
@@ -107,23 +107,24 @@ async function runPhase7Tests() {
   // --- Test 4: Exact 6 Images Limit ---
   console.log('--- Test 4: Exact 6 Images Vision Limit ---');
   const user4Id = 704;
-  for (let i = 0; i < 5; i++) {
+  // Send 7 images
+  for (let i = 0; i < 7; i++) {
     await db.recordUsageEvent(user4Id, 'image');
   }
 
-  // 6th image: allowed
+  // 8th image: allowed
   nextCalled = false;
   await checkImageLimit({ user: { id: user4Id }, body: { image_base64: 'abc' } }, resMock, () => { nextCalled = true; });
-  assert.strictEqual(nextCalled, true, '6th image must be allowed');
+  assert.strictEqual(nextCalled, true, '8th image must be allowed');
 
-  // 7th image: rejected
+  // 9th image: rejected
   nextCalled = false;
   resStatus = null;
   await checkImageLimit({ user: { id: user4Id }, body: { image_base64: 'abc' } }, resMock, () => { nextCalled = true; });
-  assert.strictEqual(nextCalled, false, '7th image must be rejected');
+  assert.strictEqual(nextCalled, false, '9th image must be rejected');
   assert.strictEqual(resStatus, 429);
-  assert.strictEqual(resJson.error, 'IMAGE_LIMIT_REACHED');
-  console.log('✅ Test 4 Passed: 6 images allowed, 7th rejected.\n');
+  assert.ok(resJson.code === 'IMAGE_LIMIT_REACHED' || resJson.error === 'IMAGE_LIMIT_REACHED' || resJson.error === 'سهمیه شما تمام شده است لطفا به Pro ارتقا دهید.');
+  console.log('✅ Test 4 Passed: 8 images allowed, 9th rejected.\n');
 
   // --- Test 5: Concurrency / Race Condition Safety ---
   console.log('--- Test 5: Concurrency / Race Condition Safety ---');

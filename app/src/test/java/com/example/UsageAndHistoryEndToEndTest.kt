@@ -126,7 +126,7 @@ class UsageAndHistoryEndToEndTest {
         val initialChat = prefs.getChatRemaining()
         val initialImage = prefs.getImageRemaining()
         assertEquals(100, initialChat)
-        assertEquals(6, initialImage)
+        assertEquals(8, initialImage)
 
         // Decrement after chat message
         prefs.saveChatRemaining(99)

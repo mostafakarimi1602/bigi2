@@ -48,10 +48,21 @@ data class ChatResponse(
     @Json(name = "imageRemaining") val imageRemaining: Int? = null,
     @Json(name = "image_remaining") val imageRemainingSnake: Int? = null,
     @Json(name = "created_at") val createdAt: String? = null,
-    @Json(name = "error") val error: String? = null
+    @Json(name = "error") val error: String? = null,
+    @Json(name = "action") val action: String? = null,
+    @Json(name = "image_base64") val imageBase64: String? = null,
+    @Json(name = "imageBase64") val imageBase64Camel: String? = null,
+    @Json(name = "mime_type") val mimeType: String? = null,
+    @Json(name = "mimeType") val mimeTypeCamel: String? = null
 ) {
     val effectiveId: Int?
         get() = conversationId ?: conversationIdCamel ?: chatId ?: chatIdCamel ?: id
+
+    val effectiveImageBase64: String?
+        get() = imageBase64 ?: imageBase64Camel
+
+    val effectiveMimeType: String
+        get() = mimeType ?: mimeTypeCamel ?: "image/jpeg"
 
     val effectiveChatRemaining: Int?
         get() = chatRemaining ?: chatRemainingSnake

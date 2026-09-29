@@ -271,7 +271,7 @@ router.post('/generate', authenticateToken, checkImageGenerationLimit, async (re
         user_id: userId,
         sender: 'assistant',
         role: 'assistant',
-        content: `تصویر تولید شده برای: "${trimmedPrompt}"`,
+        content: '',
         image_url: dataUri
       });
       if (effectiveConvId) {
