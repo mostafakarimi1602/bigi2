@@ -653,10 +653,6 @@ class ChatRepository(
     ): Result<VerifySubscriptionResponse> =
         verifySubscription(plan = plan, sku = plan, purchaseToken = purchaseToken)
 
-    suspend fun redeemCode(code: String): Result<VerifySubscriptionResponse> = withContext(Dispatchers.IO) {
-        verifySubscription(plan = "PRO", sku = code, purchaseToken = code)
-    }
-
     suspend fun getCampaignInfo(): Result<CampaignResponse> = withContext(Dispatchers.IO) {
         try {
             val response = apiClient.getApiService().getCampaignInfo()

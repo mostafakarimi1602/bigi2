@@ -168,52 +168,5 @@ router.post('/verify', authenticateToken, async (req, res) => {
   }
 });
 
-/**
- * POST /api/subscription/redeem
- * Redeems a gift code for user account
- * Authenticated via JWT Bearer Token
- *
- * Payload:
- * {
- *   "code": "BIGI2026"
- * }
- */
-router.post('/redeem', authenticateToken, async (req, res) => {
-  try {
-    const userId = req.user.id;
-    const { code } = req.body;
-
-    if (!code || typeof code !== 'string' || code.trim().length === 0) {
-      return res.status(400).json({
-        success: false,
-        error: 'لطفاً کد هدیه را وارد کنید.'
-      });
-    }
-
-    const { db } = require('../config/db');
-    const result = await db.redeemGiftCode(code.trim(), userId);
-
-    if (!result.success) {
-      return res.status(400).json({
-        success: false,
-        error: result.error || 'کد هدیه نامعتبر است.'
-      });
-    }
-
-    return res.json({
-      success: true,
-      message: 'کد هدیه با موفقیت فعال شد و اشتراک شما ارتقا یافت!',
-      plan: result.plan,
-      durationDays: result.durationDays,
-      expireDate: result.expireDate
-    });
-  } catch (error) {
-    console.error('Gift code redemption error:', error);
-    return res.status(500).json({
-      success: false,
-      error: 'خطای سرور در اعمال کد هدیه.'
-    });
-  }
-});
-
 module.exports = router;
+

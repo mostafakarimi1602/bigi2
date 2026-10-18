@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -93,6 +94,10 @@ fun SubscriptionScreen(
     onNavigateBack: () -> Unit
 ) {
     val uiState by viewModel.uiState.collectAsState()
+
+    BackHandler {
+        onNavigateBack()
+    }
 
     // Activity launcher for Myket in-app purchase PendingIntent
     val purchaseLauncher = rememberLauncherForActivityResult(
@@ -245,18 +250,6 @@ fun SubscriptionScreen(
                     chatRemaining = uiState.chatRemaining,
                     imageAnalysisRemaining = uiState.imageAnalysisRemaining,
                     imageGenerationRemaining = uiState.imageGenerationRemaining
-                )
-
-                Spacer(modifier = Modifier.height(20.dp))
-
-                // Section 9: Redeem Code Card (کد هدیه)
-                GiftCodeCard(
-                    giftCodeInput = uiState.giftCodeInput,
-                    onGiftCodeChange = { viewModel.onGiftCodeChange(it) },
-                    onApplyClick = { viewModel.redeemGiftCode() },
-                    isRedeeming = uiState.isRedeemingCode,
-                    successMessage = uiState.redeemSuccessMessage,
-                    errorMessage = uiState.redeemErrorMessage
                 )
 
                 Spacer(modifier = Modifier.height(20.dp))
@@ -1065,158 +1058,6 @@ private fun FreePlanCard(
                         text = feature,
                         color = TextPrimaryDark.copy(alpha = 0.85f),
                         fontSize = 12.sp
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun GiftCodeCard(
-    giftCodeInput: String,
-    onGiftCodeChange: (String) -> Unit,
-    onApplyClick: () -> Unit,
-    isRedeeming: Boolean,
-    successMessage: String?,
-    errorMessage: String?
-) {
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("gift_code_card"),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF0F1A2E)),
-        border = BorderStroke(1.2.dp, Color(0xFF1E2D4A))
-    ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(CyberCyan.copy(alpha = 0.15f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Star,
-                        contentDescription = "کد هدیه",
-                        tint = CyberCyan,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-                Spacer(modifier = Modifier.width(10.dp))
-                Column {
-                    Text(
-                        text = "کد هدیه",
-                        color = Color.White,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = "کد تخفیف یا اشتراک ویژه خود را وارد و فعال کنید",
-                        color = TextSecondaryDark,
-                        fontSize = 12.sp
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                OutlinedTextField(
-                    value = giftCodeInput,
-                    onValueChange = onGiftCodeChange,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(52.dp)
-                        .testTag("gift_code_input"),
-                    placeholder = {
-                        Text(
-                            text = "مثال: BIGI2026",
-                            color = TextSecondaryDark,
-                            fontSize = 13.sp
-                        )
-                    },
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = DeepSpaceNavy,
-                        unfocusedContainerColor = DeepSpaceNavy,
-                        focusedBorderColor = CyberCyan,
-                        unfocusedBorderColor = Color(0xFF1E293B),
-                        focusedTextColor = Color.White,
-                        unfocusedTextColor = Color.White
-                    )
-                )
-
-                Spacer(modifier = Modifier.width(10.dp))
-
-                Button(
-                    onClick = onApplyClick,
-                    enabled = !isRedeeming && giftCodeInput.isNotBlank(),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = CyberCyan,
-                        contentColor = Color(0xFF030712)
-                    ),
-                    modifier = Modifier
-                        .height(52.dp)
-                        .testTag("apply_gift_code_button")
-                ) {
-                    if (isRedeeming) {
-                        CircularProgressIndicator(
-                            color = Color(0xFF030712),
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp
-                        )
-                    } else {
-                        Text(
-                            text = "اعمال کد",
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 13.5.sp
-                        )
-                    }
-                }
-            }
-
-            if (!successMessage.isNullOrBlank()) {
-                Spacer(modifier = Modifier.height(10.dp))
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = Color(0xFF10B981).copy(alpha = 0.15f),
-                    border = BorderStroke(1.dp, Color(0xFF10B981).copy(alpha = 0.4f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = "✅ $successMessage",
-                        color = Color(0xFF34D399),
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                    )
-                }
-            }
-
-            if (!errorMessage.isNullOrBlank()) {
-                Spacer(modifier = Modifier.height(10.dp))
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = ErrorRed.copy(alpha = 0.15f),
-                    border = BorderStroke(1.dp, ErrorRed.copy(alpha = 0.4f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = "❌ $errorMessage",
-                        color = Color(0xFFFF9E9E),
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                     )
                 }
             }

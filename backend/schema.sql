@@ -121,28 +121,3 @@ CREATE TABLE IF NOT EXISTS usage_events (
 
 CREATE INDEX IF NOT EXISTS idx_usage_events_user_type_time ON usage_events(user_id, event_type, created_at DESC);
 
--- 8. Gift / Redeem Codes Table (Phase 9: Redeem Code feature)
-CREATE TABLE IF NOT EXISTS gift_codes (
-    id SERIAL PRIMARY KEY,
-    code VARCHAR(50) UNIQUE NOT NULL,
-    plan_id VARCHAR(50) NOT NULL DEFAULT 'BUY_MONTH',
-    duration_days INTEGER NOT NULL DEFAULT 30,
-    max_uses INTEGER NOT NULL DEFAULT 100,
-    used_count INTEGER NOT NULL DEFAULT 0,
-    is_active BOOLEAN NOT NULL DEFAULT TRUE,
-    expires_at TIMESTAMP WITH TIME ZONE,
-    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
-);
-
-CREATE INDEX IF NOT EXISTS idx_gift_codes_code ON gift_codes(code);
-
-CREATE TABLE IF NOT EXISTS gift_code_redemptions (
-    id SERIAL PRIMARY KEY,
-    code_id INTEGER NOT NULL REFERENCES gift_codes(id) ON DELETE CASCADE,
-    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    redeemed_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
-    UNIQUE(code_id, user_id)
-);
-
-CREATE INDEX IF NOT EXISTS idx_gift_redemptions_user_code ON gift_code_redemptions(user_id, code_id);
-

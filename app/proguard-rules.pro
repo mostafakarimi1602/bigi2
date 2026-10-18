@@ -14,7 +14,7 @@
 
 # Keep Data Models and Retrofit interfaces
 -keep class com.example.data.model.** { *; }
--keep interface com.example.data.remote.BigiGptApiService { *; }
+-keep interface com.example.data.remote.ApiService { *; }
 -keep class com.example.data.remote.** { *; }
 
 # Moshi rules

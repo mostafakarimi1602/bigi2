@@ -14,22 +14,13 @@ const memoryStore = {
   userUsage: [],
   subscriptions: [],
   usageEvents: [],
-  giftCodes: [
-    { id: 1, code: 'BIGI2026', plan_id: 'BUY_YEARS', duration_days: 365, max_uses: 1000, used_count: 0, is_active: true },
-    { id: 2, code: 'GIFT30', plan_id: 'BUY_MONTH', duration_days: 30, max_uses: 1000, used_count: 0, is_active: true },
-    { id: 3, code: 'PROFREE', plan_id: 'BUY_MONTH', duration_days: 30, max_uses: 1000, used_count: 0, is_active: true },
-    { id: 4, code: 'WELCOME', plan_id: 'BUY_MONTH', duration_days: 30, max_uses: 1000, used_count: 0, is_active: true }
-  ],
-  giftCodeRedemptions: [],
   nextUserId: 1,
   nextConvId: 1,
   nextMsgId: 1,
   nextImageId: 1,
   nextUsageId: 1,
   nextSubId: 1,
-  nextEventId: 1,
-  nextGiftId: 5,
-  nextRedemptionId: 1
+  nextEventId: 1
 };
 
 if (process.env.DATABASE_URL) {
@@ -132,30 +123,6 @@ async function initDatabase() {
 
       CREATE INDEX IF NOT EXISTS idx_usage_events_user_type_time ON usage_events(user_id, event_type, created_at DESC);
 
-      CREATE TABLE IF NOT EXISTS gift_codes (
-        id SERIAL PRIMARY KEY,
-        code VARCHAR(50) UNIQUE NOT NULL,
-        plan_id VARCHAR(50) NOT NULL DEFAULT 'BUY_MONTH',
-        duration_days INTEGER NOT NULL DEFAULT 30,
-        max_uses INTEGER NOT NULL DEFAULT 100,
-        used_count INTEGER NOT NULL DEFAULT 0,
-        is_active BOOLEAN NOT NULL DEFAULT TRUE,
-        expires_at TIMESTAMP WITH TIME ZONE,
-        created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
-      );
-
-      CREATE INDEX IF NOT EXISTS idx_gift_codes_code ON gift_codes(code);
-
-      CREATE TABLE IF NOT EXISTS gift_code_redemptions (
-        id SERIAL PRIMARY KEY,
-        code_id INTEGER NOT NULL REFERENCES gift_codes(id) ON DELETE CASCADE,
-        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-        redeemed_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
-        UNIQUE(code_id, user_id)
-      );
-
-      CREATE INDEX IF NOT EXISTS idx_gift_redemptions_user_code ON gift_code_redemptions(user_id, code_id);
-
       -- Images Table for 24-Hour Auto-Purge
       CREATE TABLE IF NOT EXISTS images (
         id SERIAL PRIMARY KEY,
@@ -187,17 +154,8 @@ async function initDatabase() {
       CREATE INDEX IF NOT EXISTS idx_conversations_deleted_at ON conversations(deleted_at);
       CREATE INDEX IF NOT EXISTS idx_messages_chat_id ON messages(chat_id);
 
-      -- Safe migration for 3 independent usage counters and gift codes
+      -- Safe migration for 3 independent usage counters
       ALTER TABLE user_usage ADD COLUMN IF NOT EXISTS image_generation_count INTEGER DEFAULT 0;
-
-      -- Seed initial gift codes if they don't exist
-      INSERT INTO gift_codes (code, plan_id, duration_days, max_uses)
-      VALUES 
-        ('BIGI2026', 'BUY_YEARS', 365, 1000),
-        ('GIFT30', 'BUY_MONTH', 30, 1000),
-        ('PROFREE', 'BUY_MONTH', 30, 1000),
-        ('WELCOME', 'BUY_MONTH', 30, 1000)
-      ON CONFLICT (code) DO NOTHING;
 
       -- Compatibility view: chats alias for active conversations
       CREATE OR REPLACE VIEW chats AS SELECT * FROM conversations WHERE deleted_at IS NULL;
@@ -1003,138 +961,6 @@ const db = {
       .sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime());
 
     return events.length > 0 ? events[0].created_at : null;
-  },
-
-  // --- Phase 9: Redeem Code Helpers ---
-  async findGiftCode(rawCode) {
-    if (!rawCode || typeof rawCode !== 'string') return null;
-    const cleanCode = rawCode.trim().toUpperCase();
-    if (isPostgresReady && pool) {
-      const res = await pool.query(
-        'SELECT * FROM gift_codes WHERE UPPER(code) = $1 LIMIT 1',
-        [cleanCode]
-      );
-      return res.rows[0] || null;
-    }
-    const found = memoryStore.giftCodes.find((c) => c.code.toUpperCase() === cleanCode);
-    return found ? { ...found } : null;
-  },
-
-  async redeemGiftCode(rawCode, userId) {
-    const uid = Number(userId);
-    if (!rawCode || typeof rawCode !== 'string') {
-      return { success: false, error: 'کد هدیه ارسال نشده است.' };
-    }
-    const code = rawCode.trim().toUpperCase();
-
-    if (isPostgresReady && pool) {
-      const client = await pool.connect();
-      try {
-        await client.query('BEGIN');
-        const codeRes = await client.query(
-          'SELECT * FROM gift_codes WHERE UPPER(code) = $1 FOR UPDATE',
-          [code]
-        );
-        const gift = codeRes.rows[0];
-        if (!gift || !gift.is_active) {
-          await client.query('ROLLBACK');
-          return { success: false, error: 'کد هدیه نامعتبر است یا غیرفعال شده است.' };
-        }
-        if (gift.expires_at && new Date(gift.expires_at).getTime() < Date.now()) {
-          await client.query('ROLLBACK');
-          return { success: false, error: 'مهلت استفاده از این کد هدیه به پایان رسیده است.' };
-        }
-        if (gift.used_count >= gift.max_uses) {
-          await client.query('ROLLBACK');
-          return { success: false, error: 'ظرفیت استفاده از این کد هدیه تکمیل شده است.' };
-        }
-
-        const redRes = await client.query(
-          'SELECT id FROM gift_code_redemptions WHERE code_id = $1 AND user_id = $2 LIMIT 1',
-          [gift.id, uid]
-        );
-        if (redRes.rows.length > 0) {
-          await client.query('ROLLBACK');
-          return { success: false, error: 'شما قبلاً از این کد هدیه استفاده کرده‌اید.' };
-        }
-
-        await client.query(
-          'UPDATE gift_codes SET used_count = used_count + 1 WHERE id = $1',
-          [gift.id]
-        );
-        await client.query(
-          'INSERT INTO gift_code_redemptions (code_id, user_id, redeemed_at) VALUES ($1, $2, CURRENT_TIMESTAMP)',
-          [gift.id, uid]
-        );
-
-        const durationDays = gift.duration_days || 30;
-        const expireDate = new Date(Date.now() + durationDays * 24 * 60 * 60 * 1000).toISOString();
-        const subRes = await client.query(
-          `INSERT INTO subscriptions (user_id, plan_id, status, purchase_token, start_date, expire_date, created_at, updated_at)
-           VALUES ($1, $2, 'ACTIVE', $3, CURRENT_TIMESTAMP, $4, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-           RETURNING *`,
-          [uid, gift.plan_id, `GIFT_${code}_${uid}`, expireDate]
-        );
-
-        await client.query('COMMIT');
-        return {
-          success: true,
-          plan: gift.plan_id,
-          durationDays,
-          expireDate,
-          subscription: subRes.rows[0]
-        };
-      } catch (err) {
-        await client.query('ROLLBACK');
-        throw err;
-      } finally {
-        client.release();
-      }
-    }
-
-    // In-memory fallback
-    const gift = memoryStore.giftCodes.find((c) => c.code.toUpperCase() === code);
-    if (!gift || !gift.is_active) {
-      return { success: false, error: 'کد هدیه نامعتبر است یا غیرفعال شده است.' };
-    }
-    if (gift.expires_at && new Date(gift.expires_at).getTime() < Date.now()) {
-      return { success: false, error: 'مهلت استفاده از این کد هدیه به پایان رسیده است.' };
-    }
-    if (gift.used_count >= gift.max_uses) {
-      return { success: false, error: 'ظرفیت استفاده از این کد هدیه تکمیل شده است.' };
-    }
-    const already = memoryStore.giftCodeRedemptions.find((r) => r.code_id === gift.id && r.user_id === uid);
-    if (already) {
-      return { success: false, error: 'شما قبلاً از این کد هدیه استفاده کرده‌اید.' };
-    }
-    gift.used_count = (gift.used_count || 0) + 1;
-    memoryStore.giftCodeRedemptions.push({
-      id: memoryStore.nextRedemptionId++,
-      code_id: gift.id,
-      user_id: uid,
-      redeemed_at: new Date().toISOString()
-    });
-    const durationDays = gift.duration_days || 30;
-    const expireDate = new Date(Date.now() + durationDays * 24 * 60 * 60 * 1000).toISOString();
-    const sub = {
-      id: memoryStore.nextSubId++,
-      user_id: uid,
-      plan_id: gift.plan_id,
-      status: 'ACTIVE',
-      purchase_token: `GIFT_${code}_${uid}`,
-      start_date: new Date().toISOString(),
-      expire_date: expireDate,
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString()
-    };
-    memoryStore.subscriptions.push(sub);
-    return {
-      success: true,
-      plan: gift.plan_id,
-      durationDays,
-      expireDate,
-      subscription: sub
-    };
   }
 };
 
