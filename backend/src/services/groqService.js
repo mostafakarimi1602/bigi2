@@ -38,9 +38,10 @@ function getVisionModel() {
  * @param {Object} options - { model, temperature, max_tokens, reasoning_format }
  */
 async function callGroqChat(messages, options = {}) {
-  const apiKey = process.env.GROQ_API_KEY;
+  const rawApiKey = process.env.GROQ_API_KEY || '';
+  const apiKey = rawApiKey.trim().replace(/^["']|["']$/g, '').trim();
 
-  if (!apiKey || apiKey.trim() === '' || apiKey.includes('your_groq_api_key_here')) {
+  if (!apiKey || apiKey === '' || apiKey.includes('your_groq_api_key_here')) {
     return {
       text: "سلام! من BIGI GPT هستم. کلید GROQ_API_KEY هنوز در متغیرهای محیطی Render یا سرور Backend تنظیم نشده است.\n\nبرای فعال‌سازی پاسخ‌های زنده هوش مصنوعی:\n1. وارد داشبورد Render شوید\n2. در بخش Environment Variables کلید GROQ_API_KEY خود را از console.groq.com وارد کنید.\n3. پس از ذخیره، پاسخ‌ها توسط مدل Groq تولید خواهند شد.",
       model: "system-guide",
@@ -132,7 +133,8 @@ async function callGroqChat(messages, options = {}) {
             if (res.statusCode === 429) {
               sanitizedMessage = 'سرویس هوش مصنوعی در حال حاضر شلوغ است (Rate Limit). لطفاً چند لحظه بعد مجدداً امتحان کنید.';
             } else if (res.statusCode === 401 || res.statusCode === 403) {
-              sanitizedMessage = 'کلید دسترسی هوش مصنوعی (GROQ_API_KEY) در متغیرهای سرور Render نیازمند بررسی است.';
+              const cleanReason = rawErrMsg.replace(/gsk_[a-zA-Z0-9_-]+/g, '[REDACTED]');
+              sanitizedMessage = `کلید دسترسی هوش مصنوعی (GROQ_API_KEY) در متغیرهای سرور Render نیازمند بررسی است (${cleanReason}).`;
             } else if (res.statusCode === 404) {
               sanitizedMessage = `مدل هوش مصنوعی (${model}) در سرور یافت نشد یا تغییر کرده است.`;
             } else if (res.statusCode === 400) {

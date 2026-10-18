@@ -12,9 +12,18 @@ data class VerifySubscriptionRequest(
 )
 
 @JsonClass(generateAdapter = true)
+data class SubscriptionDetailDto(
+    @Json(name = "id") val id: Int? = null,
+    @Json(name = "plan") val plan: String? = null,
+    @Json(name = "status") val status: String? = null,
+    @Json(name = "expireDate") val expireDate: String? = null
+)
+
+@JsonClass(generateAdapter = true)
 data class VerifySubscriptionResponse(
     @Json(name = "success") val success: Boolean,
     @Json(name = "plan") val plan: String? = null,
+    @Json(name = "subscription") val subscription: SubscriptionDetailDto? = null,
     @Json(name = "expireDate") val expireDate: String? = null,
     @Json(name = "chatRemaining") val chatRemaining: Int? = null,
     @Json(name = "imageAnalysisRemaining") val imageAnalysisRemaining: Int? = null,
@@ -23,6 +32,8 @@ data class VerifySubscriptionResponse(
     @Json(name = "error") val error: String? = null,
     @Json(name = "message") val message: String? = null
 )
+
+typealias VerifyPurchaseResponse = VerifySubscriptionResponse
 
 data class PlanItem(
     val id: String,

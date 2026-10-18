@@ -11,9 +11,11 @@ const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 // POST /api/auth/register
 router.post('/register', async (req, res) => {
   try {
-    const { name, email, password } = req.body;
+    const rawName = req.body.name || req.body.username || '';
+    const name = typeof rawName === 'string' ? rawName.trim() : '';
+    const { email, password } = req.body;
 
-    if (!name || name.trim().length < 2) {
+    if (!name || name.length < 2) {
       return res.status(400).json({
         success: false,
         error: 'نام کاربر باید حداقل 2 حرف باشد.'

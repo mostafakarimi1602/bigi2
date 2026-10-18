@@ -115,7 +115,7 @@ fun AppNavigation(
                     val isSubscribed = (currentStatus != null && currentStatus.plan != "FREE") || subState.isPremium
 
                     MainChatScreen(
-                        userName = authState.loggedInUserName,
+                        userName = authState.loggedInUserName ?: authState.userEmail?.substringBefore("@") ?: "کاربر",
                         messages = chatState.messages,
                         inputText = chatState.inputText,
                         attachedImageUri = chatState.attachedImageUri,

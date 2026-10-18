@@ -10,12 +10,16 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 data class AuthUiState(
+    val nameInput: String = "",
     val emailInput: String = "",
     val passwordInput: String = "",
+    val confirmPasswordInput: String = "",
     val isLoading: Boolean = false,
     val errorMessage: String? = null,
     val isLoggedIn: Boolean = false,
-    val userEmail: String? = null
+    val userEmail: String? = null,
+    val loggedInUserName: String? = null,
+    val currentBaseUrl: String = ""
 )
 
 class AuthViewModel(
@@ -25,10 +29,23 @@ class AuthViewModel(
     private val _uiState = MutableStateFlow(
         AuthUiState(
             isLoggedIn = authRepository.isLoggedIn(),
-            userEmail = authRepository.getUserEmail()
+            userEmail = authRepository.getUserEmail(),
+            loggedInUserName = authRepository.getUserEmail()?.substringBefore("@")
         )
     )
     val uiState: StateFlow<AuthUiState> = _uiState.asStateFlow()
+
+    fun onNameChange(name: String) {
+        _uiState.update { it.copy(nameInput = name, errorMessage = null) }
+    }
+
+    fun onConfirmPasswordChange(confirm: String) {
+        _uiState.update { it.copy(confirmPasswordInput = confirm, errorMessage = null) }
+    }
+
+    fun updateBaseUrl(url: String) {
+        _uiState.update { it.copy(currentBaseUrl = url) }
+    }
 
     fun onEmailChange(email: String) {
         _uiState.update { it.copy(emailInput = email, errorMessage = null) }
@@ -76,11 +93,33 @@ class AuthViewModel(
     }
 
     fun register(onSuccess: () -> Unit) {
+        val name = _uiState.value.nameInput.trim()
         val email = _uiState.value.emailInput.trim()
         val password = _uiState.value.passwordInput.trim()
+        val confirmPassword = _uiState.value.confirmPasswordInput.trim()
 
-        if (email.isBlank() || password.isBlank()) {
-            _uiState.update { it.copy(errorMessage = "لطفاً ایمیل و رمز عبور را وارد کنید.") }
+        if (name.isBlank()) {
+            _uiState.update { it.copy(errorMessage = "لطفاً نام و نام خانوادگی را وارد کنید.") }
+            return
+        }
+
+        if (name.length < 2) {
+            _uiState.update { it.copy(errorMessage = "نام کاربر باید حداقل ۲ حرف باشد.") }
+            return
+        }
+
+        if (email.isBlank()) {
+            _uiState.update { it.copy(errorMessage = "لطفاً ایمیل را وارد کنید.") }
+            return
+        }
+
+        if (!android.util.Patterns.EMAIL_ADDRESS.matcher(email).matches()) {
+            _uiState.update { it.copy(errorMessage = "لطفاً یک ایمیل معتبر وارد کنید.") }
+            return
+        }
+
+        if (password.isBlank()) {
+            _uiState.update { it.copy(errorMessage = "لطفاً رمز عبور را وارد کنید.") }
             return
         }
 
@@ -89,16 +128,23 @@ class AuthViewModel(
             return
         }
 
+        if (confirmPassword.isNotBlank() && password != confirmPassword) {
+            _uiState.update { it.copy(errorMessage = "رمز عبور و تکرار آن یکسان نیستند.") }
+            return
+        }
+
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, errorMessage = null) }
-            val result = authRepository.register(email, password)
+            val result = authRepository.register(name, email, password)
             result.onSuccess { res ->
                 _uiState.update {
                     it.copy(
                         isLoading = false,
                         isLoggedIn = true,
                         userEmail = res.user?.email ?: email,
-                        passwordInput = ""
+                        loggedInUserName = res.user?.name ?: name,
+                        passwordInput = "",
+                        confirmPasswordInput = ""
                     )
                 }
                 onSuccess()

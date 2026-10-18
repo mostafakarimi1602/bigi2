@@ -20,3 +20,9 @@ data class LocalMessageEntity(
     val imageUrl: String? = null,
     val createdAt: String
 )
+
+@Entity(tableName = "deleted_conversations")
+data class DeletedConversationEntity(
+    @PrimaryKey val id: Int,
+    val deletedAt: Long = System.currentTimeMillis()
+)

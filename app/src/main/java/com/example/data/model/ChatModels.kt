@@ -267,7 +267,17 @@ data class HealthResponse(
 )
 
 @JsonClass(generateAdapter = true)
+data class CampaignData(
+    @Json(name = "active") val active: Boolean = false,
+    @Json(name = "title") val title: String? = null,
+    @Json(name = "description") val description: String? = null,
+    @Json(name = "discountPercent") val discountPercent: Int = 0,
+    @Json(name = "endsAt") val endsAt: String? = null
+)
+
+@JsonClass(generateAdapter = true)
 data class CampaignResponse(
+    @Json(name = "campaign") val campaign: CampaignData? = null,
     @Json(name = "fridayDiscountActive") val fridayDiscountActive: Boolean = false,
     @Json(name = "discountPercentage") val discountPercentage: Int = 0,
     @Json(name = "message") val message: String? = null

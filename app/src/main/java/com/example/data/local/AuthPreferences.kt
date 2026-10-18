@@ -29,6 +29,21 @@ class AuthPreferences(context: Context) {
             .apply()
     }
 
+    fun saveSession(token: String, id: Int, name: String? = null, email: String) {
+        val editor = prefs.edit()
+            .putString(KEY_TOKEN, token)
+            .putString(KEY_USER_EMAIL, email)
+            .putInt(KEY_USER_ID, id)
+        if (name != null) {
+            editor.putString("user_name", name)
+        }
+        editor.apply()
+    }
+
+    fun getUserName(): String? = prefs.getString("user_name", null) ?: getUserEmail()?.substringBefore("@")
+
+    fun resetToDefaultBaseUrl() = resetBaseUrlToProduction()
+
     fun getToken(): String? = prefs.getString(KEY_TOKEN, null)
 
     fun getUserEmail(): String? = prefs.getString(KEY_USER_EMAIL, null)
@@ -67,6 +82,13 @@ class AuthPreferences(context: Context) {
 
     fun getImageGenerationRemaining(): Int = prefs.getInt(KEY_IMAGE_GENERATION_REMAINING, 8)
 
+    fun getImageRemaining(): Int = getImageAnalysisRemaining()
+
+    fun saveImageRemaining(count: Int) {
+        saveImageAnalysisRemaining(count)
+        saveImageGenerationRemaining(count)
+    }
+
     fun clearSession() {
         prefs.edit()
             .remove(KEY_TOKEN)
@@ -91,7 +113,13 @@ class AuthPreferences(context: Context) {
 
     fun saveBaseUrl(url: String) {
         var cleanUrl = url.trim()
-        if (cleanUrl.isBlank() || cleanUrl == "https://your-app.onrender.com/") {
+        if (cleanUrl.isBlank() ||
+            cleanUrl == "https://your-app.onrender.com/" ||
+            cleanUrl == "https://bigi-gpt-backend.onrender.com" ||
+            cleanUrl == "https://bigi-gpt-backend.onrender.com/" ||
+            cleanUrl == "http://10.0.2.2:5000" ||
+            cleanUrl == "http://10.0.2.2:5000/"
+        ) {
             cleanUrl = DEFAULT_BASE_URL
         }
         if (!cleanUrl.endsWith("/")) {

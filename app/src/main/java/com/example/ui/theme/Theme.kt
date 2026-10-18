@@ -29,3 +29,11 @@ fun BigiGptTheme(
         content = content
     )
 }
+
+@Composable
+fun MyApplicationTheme(
+    darkTheme: Boolean = isSystemInDarkTheme(),
+    content: @Composable () -> Unit
+) {
+    BigiGptTheme(darkTheme = darkTheme, content = content)
+}

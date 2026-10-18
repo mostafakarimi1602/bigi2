@@ -46,4 +46,21 @@ object ImageSaver {
 
         return success
     }
+
+    fun saveImage(context: Context, bitmap: Bitmap?, base64Data: String?): Boolean {
+        if (bitmap != null) {
+            return saveBitmapToGallery(context, bitmap)
+        }
+        if (!base64Data.isNullOrBlank()) {
+            return try {
+                val cleanBase64 = if (base64Data.contains(",")) base64Data.substringAfter(",") else base64Data
+                val decoded = android.util.Base64.decode(cleanBase64, android.util.Base64.DEFAULT)
+                val bmp = android.graphics.BitmapFactory.decodeByteArray(decoded, 0, decoded.size)
+                if (bmp != null) saveBitmapToGallery(context, bmp) else false
+            } catch (_: Exception) {
+                false
+            }
+        }
+        return false
+    }
 }

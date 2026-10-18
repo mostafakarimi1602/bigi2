@@ -21,9 +21,17 @@ class AuthRepository(
         authPreferences.clearSession()
     }
 
-    suspend fun register(email: String, pass: String): Result<AuthResponse> = withContext(Dispatchers.IO) {
+    suspend fun register(name: String, email: String, pass: String): Result<AuthResponse> = withContext(Dispatchers.IO) {
         try {
-            val response = apiClient.getApiService().register(RegisterRequest(email = email.trim(), password = pass))
+            val trimmedName = name.trim()
+            val response = apiClient.getApiService().register(
+                RegisterRequest(
+                    name = trimmedName,
+                    username = trimmedName,
+                    email = email.trim(),
+                    password = pass
+                )
+            )
             if (response.isSuccessful && response.body() != null) {
                 val body = response.body()!!
                 if (body.success && !body.token.isNullOrBlank() && body.user != null) {
@@ -31,6 +39,12 @@ class AuthRepository(
                         token = body.token,
                         email = body.user.email,
                         userId = body.user.id
+                    )
+                    authPreferences.saveSession(
+                        token = body.token,
+                        id = body.user.id,
+                        name = body.user.name ?: trimmedName,
+                        email = body.user.email
                     )
                     Result.success(body)
                 } else {

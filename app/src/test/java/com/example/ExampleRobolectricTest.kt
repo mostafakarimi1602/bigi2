@@ -2,6 +2,7 @@ package com.example
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.flow.first
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -9,7 +10,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36])
+@Config(sdk = [34])
 class ExampleRobolectricTest {
 
   @Test
@@ -204,12 +205,12 @@ class ExampleRobolectricTest {
     dao.insertMessage(msg2)
 
     // Query back
-    val savedConvs = dao.getAllConversations()
+    val savedConvs = dao.getAllConversations().first()
     assertEquals(1, savedConvs.size)
     assertEquals(101, savedConvs[0].id)
     assertEquals("تست گفتگوی ماندگار", savedConvs[0].title)
 
-    val savedMessages = dao.getMessagesForConversation(101)
+    val savedMessages = dao.getMessagesListForConversation(101)
     assertEquals(2, savedMessages.size)
     assertEquals("user", savedMessages[0].sender)
     assertEquals("سلام تست", savedMessages[0].content)

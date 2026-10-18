@@ -220,18 +220,15 @@ class SubscriptionViewModel(
 
     fun fetchCampaign() {
         viewModelScope.launch {
-            chatRepository.getCampaignInfo().fold(
-                onSuccess = { response ->
-                    val campaign = response.campaign
-                    _uiState.update { it.copy(campaign = campaign) }
-                    if (campaign != null && campaign.active && campaign.endsAt != null) {
-                        startCountdown(campaign.endsAt)
-                    }
-                },
-                onFailure = {
-                    // Campaign is optional
+            chatRepository.getCampaignInfo().onSuccess { response ->
+                val campaign = response.campaign
+                _uiState.update { it.copy(campaign = campaign) }
+                if (campaign != null && campaign.active && campaign.endsAt != null) {
+                    startCountdown(campaign.endsAt)
                 }
-            )
+            }.onFailure {
+                // Campaign is optional
+            }
         }
     }
 
@@ -414,36 +411,33 @@ class SubscriptionViewModel(
                     feedbackMessage = "در حال تایید امن خرید با سرور..."
                 )
             }
-            chatRepository.verifySubscription(productId, purchaseToken).fold(
-                onSuccess = { response ->
-                    if (response.success) {
-                        _uiState.update {
-                            it.copy(
-                                uiStatus = SubscriptionUiStatus.PurchaseSuccess(response.message ?: "اشتراک با موفقیت فعال شد."),
-                                feedbackMessage = "اشتراک شما با موفقیت فعال شد!",
-                                currentPlan = productId,
-                                isPremium = true
-                            )
-                        }
-                        fetchSubscriptionStatus()
-                    } else {
-                        _uiState.update {
-                            it.copy(
-                                uiStatus = SubscriptionUiStatus.VerificationFailed(response.error ?: "تایید خرید توسط سرور انجام نشد."),
-                                feedbackMessage = response.error ?: "تایید خرید توسط سرور انجام نشد."
-                            )
-                        }
-                    }
-                },
-                onFailure = { error ->
+            chatRepository.verifySubscription(productId, purchaseToken).onSuccess { response ->
+                if (response.success) {
                     _uiState.update {
                         it.copy(
-                            uiStatus = SubscriptionUiStatus.NetworkError(error.message ?: "خطا در تایید خرید با سرور."),
-                            feedbackMessage = error.message
+                            uiStatus = SubscriptionUiStatus.PurchaseSuccess(response.message ?: "اشتراک با موفقیت فعال شد."),
+                            feedbackMessage = "اشتراک شما با موفقیت فعال شد!",
+                            currentPlan = productId,
+                            isPremium = true
+                        )
+                    }
+                    fetchSubscriptionStatus()
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            uiStatus = SubscriptionUiStatus.VerificationFailed(response.error ?: "تایید خرید توسط سرور انجام نشد."),
+                            feedbackMessage = response.error ?: "تایید خرید توسط سرور انجام نشد."
                         )
                     }
                 }
-            )
+            }.onFailure { error ->
+                _uiState.update {
+                    it.copy(
+                        uiStatus = SubscriptionUiStatus.NetworkError(error.message ?: "خطا در تایید خرید با سرور."),
+                        feedbackMessage = error.message
+                    )
+                }
+            }
         }
     }
 

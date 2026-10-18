@@ -6,10 +6,12 @@ import android.util.Base64
 import android.util.Log
 import com.example.data.local.AuthPreferences
 import com.example.data.local.ChatDao
+import com.example.data.local.ChatDatabase
 import com.example.data.local.LocalConversationEntity
 import com.example.data.local.LocalMessageEntity
 import com.example.data.model.AnalyzeImageRequest
 import com.example.data.model.AnalyzeImageResponse
+import com.example.data.model.CampaignResponse
 import com.example.data.model.ChatRequest
 import com.example.data.model.ChatResponse
 import com.example.data.model.ConversationItem
@@ -19,6 +21,7 @@ import com.example.data.model.GenerateImageResponse
 import com.example.data.model.HealthResponse
 import com.example.data.model.HistoryMessageItem
 import com.example.data.model.SubscriptionStatusResponse
+import com.example.data.model.VerifySubscriptionResponse
 import com.example.data.remote.ApiClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -36,7 +39,7 @@ class ChatRepository(
     private val context: Context,
     private val apiClient: ApiClient,
     val authPreferences: AuthPreferences,
-    private val chatDao: ChatDao
+    private val chatDao: ChatDao = ChatDatabase.getInstance(context).chatDao()
 ) {
     private val _subscriptionStatusFlow = MutableStateFlow<SubscriptionStatusResponse?>(null)
     val subscriptionStatusFlow: StateFlow<SubscriptionStatusResponse?> = _subscriptionStatusFlow.asStateFlow()
@@ -642,6 +645,16 @@ class ChatRepository(
         } catch (e: Exception) {
             Result.failure(Exception(resolveNetworkError(e)))
         }
+    }
+
+    suspend fun verifySubscription(
+        plan: String,
+        purchaseToken: String
+    ): Result<VerifySubscriptionResponse> =
+        verifySubscription(plan = plan, sku = plan, purchaseToken = purchaseToken)
+
+    suspend fun redeemCode(code: String): Result<VerifySubscriptionResponse> = withContext(Dispatchers.IO) {
+        verifySubscription(plan = "PRO", sku = code, purchaseToken = code)
     }
 
     suspend fun getCampaignInfo(): Result<CampaignResponse> = withContext(Dispatchers.IO) {

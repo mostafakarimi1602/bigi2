@@ -204,11 +204,12 @@ fun SubscriptionScreen(
                 Spacer(modifier = Modifier.height(16.dp))
 
                 // Friday Discount Campaign Banner (if active)
-                if (uiState.campaign != null && uiState.campaign!!.active) {
+                val currentCampaign = uiState.campaign
+                if (currentCampaign != null && currentCampaign.active) {
                     FridayCampaignBanner(
-                        title = uiState.campaign!!.title,
-                        description = uiState.campaign!!.description,
-                        discountPercent = uiState.campaign!!.discountPercent,
+                        title = currentCampaign.title ?: "تخفیف ویژه جمعه",
+                        description = currentCampaign.description ?: "",
+                        discountPercent = currentCampaign.discountPercent,
                         countdown = uiState.countdownText
                     )
                     Spacer(modifier = Modifier.height(16.dp))

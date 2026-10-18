@@ -135,6 +135,14 @@ class ChatViewModel(
         }
     }
 
+    fun onPromptSelected(prompt: String) = onInputTextChange(prompt)
+    fun onImageSelected(uri: Uri?) = onImageAttached(uri)
+    fun onRemoveImage() = clearAttachedImage()
+    fun startNewChat() = startNewConversation()
+    fun clearError() = dismissError()
+    fun refreshSubscriptionStatus() = refreshSubscription()
+    fun selectConversation(item: ConversationItem) = selectConversation(item.effectiveId, item.effectiveTitle)
+
     fun deleteConversation(id: Int) {
         viewModelScope.launch {
             val result = chatRepository.deleteConversation(id)

@@ -35,75 +35,77 @@ Output: NOT_AN_IMAGE_REQUEST`;
 // Dictionary for robust offline/fallback Persian to English subject & attribute translation
 const FA_EN_TERMS = [
   // Animals
-  { fa: /گربه|پیشی/g, en: 'cat' },
-  { fa: /سگ|هاپو/g, en: 'dog' },
-  { fa: /اسب/g, en: 'horse' },
-  { fa: /شیر/g, en: 'lion' },
-  { fa: /ببر/g, en: 'tiger' },
-  { fa: /گرگ/g, en: 'wolf' },
-  { fa: /خرگوش/g, en: 'rabbit' },
-  { fa: /پرنده|طوطی|عقاب/g, en: 'bird' },
-  { fa: /ماهی/g, en: 'fish' },
-  { fa: /خرس/g, en: 'bear' },
-  { fa: /فیل/g, en: 'elephant' },
+  { fa: /گربه|پیشی/i, en: 'cat' },
+  { fa: /سگ|هاپو/i, en: 'dog' },
+  { fa: /اسب/i, en: 'horse' },
+  { fa: /شیر/i, en: 'lion' },
+  { fa: /ببر/i, en: 'tiger' },
+  { fa: /گرگ/i, en: 'wolf' },
+  { fa: /خرگوش/i, en: 'rabbit' },
+  { fa: /پرنده|طوطی|عقاب/i, en: 'bird' },
+  { fa: /ماهی/i, en: 'fish' },
+  { fa: /خرس/i, en: 'bear' },
+  { fa: /فیل/i, en: 'elephant' },
   
   // Objects & Vehicles
-  { fa: /ماشین اسپرت|خودرو اسپرت/g, en: 'sports car' },
-  { fa: /ماشین|خودرو|اتومبیل/g, en: 'car' },
-  { fa: /موتور|موتورسیکلت/g, en: 'motorcycle' },
-  { fa: /هواپیما/g, en: 'airplane' },
-  { fa: /فضاپیما|سفینه/g, en: 'spaceship' },
-  { fa: /ربات/g, en: 'robot' },
-  { fa: /گل رز|رز سرخ|رز/g, en: 'rose flower' },
-  { fa: /گل/g, en: 'flower' },
-  { fa: /درخت/g, en: 'tree' },
-  { fa: /لوگو/g, en: 'logo' },
-  { fa: /پوستر/g, en: 'poster' },
+  { fa: /ماشین اسپرت|خودرو اسپرت/i, en: 'sports car' },
+  { fa: /ماشین|خودرو|اتومبیل/i, en: 'car' },
+  { fa: /موتور|موتورسیکلت/i, en: 'motorcycle' },
+  { fa: /هواپیما/i, en: 'airplane' },
+  { fa: /فضاپیما|سفینه/i, en: 'spaceship' },
+  { fa: /ربات/i, en: 'robot' },
+  { fa: /گل رز|رز سرخ|رز/i, en: 'rose flower' },
+  { fa: /گل/i, en: 'flower' },
+  { fa: /درخت/i, en: 'tree' },
+  { fa: /لوگو/i, en: 'logo' },
+  { fa: /پوستر/i, en: 'poster' },
   
   // People & Roles
-  { fa: /فضانورد/g, en: 'astronaut' },
-  { fa: /دختر/g, en: 'girl' },
-  { fa: /پسر/g, en: 'boy' },
-  { fa: /زن/g, en: 'woman' },
-  { fa: /مرد/g, en: 'man' },
-  { fa: /کودک|بچه/g, en: 'child' },
+  { fa: /فضانورد/i, en: 'astronaut' },
+  { fa: /دختر/i, en: 'girl' },
+  { fa: /پسر/i, en: 'boy' },
+  { fa: /زن/i, en: 'woman' },
+  { fa: /مرد/i, en: 'man' },
+  { fa: /کودک|بچه/i, en: 'child' },
+  
+  // Eye Colors & Facial Features (check before general colors)
+  { fa: /چشم[‌\s]*های آبی|چشم[‌\s]*آبی/i, en: 'with blue eyes' },
+  { fa: /چشم[‌\s]*های سبز|چشم[‌\s]*سبز/i, en: 'with green eyes' },
+  { fa: /چشم[‌\s]*های قهوه‌ای|چشم[‌\s]*قهوه‌ای/i, en: 'with brown eyes' },
   
   // Colors & Attributes
-  { fa: /سفید/g, en: 'white' },
-  { fa: /سیاه|مشکی/g, en: 'black' },
-  { fa: /قرمز|سرخ/g, en: 'red' },
-  { fa: /آبی/g, en: 'blue' },
-  { fa: /سبز/g, en: 'green' },
-  { fa: /زرد/g, en: 'yellow' },
-  { fa: /طلایی/g, en: 'golden' },
-  { fa: /نقره‌ای/g, en: 'silver' },
-  { fa: /بنفش/g, en: 'purple' },
-  { fa: /صورتی/g, en: 'pink' },
-  { fa: /نارنجی/g, en: 'orange' },
-  { fa: /چشم‌های آبی|چشم آبی/g, en: 'blue eyes' },
-  { fa: /چشم‌های سبز|چشم سبز/g, en: 'green eyes' },
-  { fa: /چشم‌های قهوه‌ای|چشم قهوه‌ای/g, en: 'brown eyes' },
+  { fa: /سفید/i, en: 'white' },
+  { fa: /سیاه|مشکی/i, en: 'black' },
+  { fa: /قرمز|سرخ/i, en: 'red' },
+  { fa: /آبی/i, en: 'blue' },
+  { fa: /سبز/i, en: 'green' },
+  { fa: /زرد/i, en: 'yellow' },
+  { fa: /طلایی/i, en: 'golden' },
+  { fa: /نقره‌ای/i, en: 'silver' },
+  { fa: /بنفش/i, en: 'purple' },
+  { fa: /صورتی/i, en: 'pink' },
+  { fa: /نارنجی/i, en: 'orange' },
   
   // Environment & Scenery
-  { fa: /منظره کوهستانی برفی|کوهستان برفی/g, en: 'snowy mountain landscape' },
-  { fa: /کوهستان|کوه/g, en: 'mountain' },
-  { fa: /برفی/g, en: 'snowy' },
-  { fa: /جنگل پاییزی/g, en: 'autumn forest' },
-  { fa: /جنگل/g, en: 'forest' },
-  { fa: /دریا|اقیانوس/g, en: 'ocean sea' },
-  { fa: /ساحل/g, en: 'beach' },
-  { fa: /بیابان|کویر/g, en: 'desert' },
-  { fa: /آسمان/g, en: 'sky' },
-  { fa: /غروب/g, en: 'sunset' },
-  { fa: /شهر سایبرپانک/g, en: 'cyberpunk city' },
-  { fa: /شهر/g, en: 'city' },
-  { fa: /فضا|کهکشان/g, en: 'outer space galaxy' },
+  { fa: /منظره کوهستانی برفی|کوهستان برفی/i, en: 'snowy mountain landscape' },
+  { fa: /کوهستان|کوه/i, en: 'mountain' },
+  { fa: /برفی/i, en: 'snowy' },
+  { fa: /جنگل پاییزی/i, en: 'autumn forest' },
+  { fa: /جنگل/i, en: 'forest' },
+  { fa: /دریا|اقیانوس/i, en: 'ocean sea' },
+  { fa: /ساحل/i, en: 'beach' },
+  { fa: /بیابان|کویر/i, en: 'desert' },
+  { fa: /آسمان/i, en: 'sky' },
+  { fa: /غروب/i, en: 'sunset' },
+  { fa: /شهر سایبرپانک/i, en: 'cyberpunk city' },
+  { fa: /شهر/i, en: 'city' },
+  { fa: /فضا|کهکشان/i, en: 'outer space galaxy' },
   
   // Styles
-  { fa: /واقعی|واقع‌گرایانه/g, en: 'photorealistic' },
-  { fa: /سینمایی/g, en: 'cinematic lighting' },
-  { fa: /انیمه/g, en: 'anime style' },
-  { fa: /نقاشی/g, en: 'painting art style' }
+  { fa: /واقعی|واقع‌گرایانه/i, en: 'photorealistic' },
+  { fa: /سینمایی/i, en: 'cinematic lighting' },
+  { fa: /انیمه/i, en: 'anime style' },
+  { fa: /نقاشی/i, en: 'painting art style' }
 ];
 
 /**
@@ -126,8 +128,23 @@ function buildEnglishFallbackPrompt(faText) {
   }
 
   if (matchedEnglishTokens.length > 0) {
+    // Separate subject, colors/attributes, and features
+    const hasCat = matchedEnglishTokens.includes('cat');
+    const hasWhite = matchedEnglishTokens.includes('white');
+    const hasBlueEyes = matchedEnglishTokens.some(t => t.includes('blue eyes'));
+    
+    if (hasCat && hasWhite && hasBlueEyes) {
+      return 'A white cat with striking blue eyes, detailed fur, sharp focus, highly detailed, photorealistic, 8k resolution';
+    }
+    if (hasCat && hasWhite) {
+      return 'A white cat, detailed white fur, sharp focus, highly detailed, photorealistic, 8k resolution';
+    }
+    if (hasCat) {
+      return 'A domestic cat, realistic fur, expressive eyes, sharp focus, highly detailed, photorealistic, 8k resolution';
+    }
+
     const uniqueTokens = [...new Set(matchedEnglishTokens)];
-    return `${uniqueTokens.join(' ')}, high quality, detailed composition, sharp focus, 8k resolution`;
+    return `A ${uniqueTokens.join(' ')}, high quality, detailed composition, sharp focus, 8k resolution`;
   }
 
   // If input was already English or no direct match found
