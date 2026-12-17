@@ -74,6 +74,7 @@ import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.WorkspacePremium
 import androidx.compose.material3.AlertDialog
 import com.example.util.ImageSaver
+import com.example.util.LocalImageStorage
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -94,12 +95,16 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -142,9 +147,11 @@ import com.example.ui.theme.NeonIndigo
 import com.example.ui.theme.TextPrimaryDark
 import com.example.ui.theme.TextSecondaryDark
 import com.example.ui.theme.UserBubbleDark
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -199,8 +206,15 @@ fun MainChatScreen(
     val isImageQuotaExhausted = isImageAnalysisQuotaExhausted
 
     val quotaExhaustedMessage = "سهمیه شما تمام شده است لطفا به Pro ارتقا دهید."
+    val lifecycleOwner = LocalLifecycleOwner.current
     var quotaTimerJob by remember { mutableStateOf<Job?>(null) }
     var quotaUpgradeNavigationPending by remember { mutableStateOf(false) }
+
+    val cancelPendingQuotaTimer: () -> Unit = {
+        quotaTimerJob?.cancel()
+        quotaTimerJob = null
+        quotaUpgradeNavigationPending = false
+    }
 
     val handleQuotaExhaustion: () -> Unit = {
         if (!quotaUpgradeNavigationPending) {
@@ -210,11 +224,35 @@ fun MainChatScreen(
             quotaTimerJob = scope.launch {
                 try {
                     delay(3000L)
-                    onOpenSubscription()
+                    if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                        onOpenSubscription()
+                    }
                 } finally {
                     quotaUpgradeNavigationPending = false
+                    quotaTimerJob = null
                 }
             }
+        }
+    }
+
+    // Automatically trigger the 3-second delayed upgrade flow when backend returns exact quotaExhausted error
+    LaunchedEffect(errorMessage) {
+        if (errorMessage == quotaExhaustedMessage) {
+            handleQuotaExhaustion()
+        }
+    }
+
+    // Cancel pending 3-second timer if screen/activity stops or leaves composition
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP || event == Lifecycle.Event.ON_DESTROY) {
+                cancelPendingQuotaTimer()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            cancelPendingQuotaTimer()
         }
     }
 
@@ -825,7 +863,10 @@ fun MainChatScreen(
                                         color = Color(0xFFFACC15),
                                         fontSize = 11.5.sp,
                                         fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.clickable { onOpenSubscription() }
+                                        modifier = Modifier.clickable {
+                                            cancelPendingQuotaTimer()
+                                            onOpenSubscription()
+                                        }
                                     )
                                 }
                             }
@@ -1039,7 +1080,10 @@ fun MainChatScreen(
                                         Surface(
                                             shape = RoundedCornerShape(6.dp),
                                             color = Color(0xFFFACC15),
-                                            modifier = Modifier.clickable { onOpenSubscription() }
+                                            modifier = Modifier.clickable {
+                                                cancelPendingQuotaTimer()
+                                                onOpenSubscription()
+                                            }
                                         ) {
                                             Text(
                                                 text = "ارتقا به اشتراک",
@@ -1128,7 +1172,9 @@ fun MainChatScreen(
                             // Typing Indicator when waiting for Groq
                             if (isSending) {
                                 item {
-                                    val lastMessageHasImage = messages.lastOrNull()?.localImageUri != null
+                                    val lastMessageHasImage = messages.lastOrNull()?.let {
+                                        it.localImageUri != null || it.localImagePath != null
+                                    } == true
                                     AiTypingIndicator(
                                         isAnalyzingImage = lastMessageHasImage,
                                         isGeneratingImage = isGeneratingImage
@@ -1382,12 +1428,25 @@ fun ChatMessageItem(
     var showEditDialog by remember { mutableStateOf(false) }
     var editPromptInput by remember { mutableStateOf("") }
     var isSavingImage by remember { mutableStateOf(false) }
+    var imageLoadFailed by remember(message.id, message.imageUrl, message.localImagePath) { mutableStateOf(false) }
 
-    val generatedBitmap = remember(message.generatedImageBase64, message.imageUrl) {
-        val b64 = message.generatedImageBase64 ?: if (message.imageUrl?.startsWith("data:") == true) message.imageUrl else null
-        if (b64 != null) decodeBase64ToBitmap(b64) else null
+    val localImageFile = remember(message.localImagePath, message.imageUrl) {
+        LocalImageStorage.resolveLocalFile(context, message.localImagePath ?: message.imageUrl)
     }
-    val hasImage = generatedBitmap != null || !message.imageUrl.isNullOrBlank() || message.localImageUri != null
+
+    val generatedBitmap = remember(localImageFile, message.generatedImageBase64, message.imageUrl) {
+        if (localImageFile != null) {
+            null
+        } else {
+            val b64 = message.generatedImageBase64
+                ?: if (message.imageUrl?.startsWith("data:", ignoreCase = true) == true) message.imageUrl else null
+            if (b64 != null) decodeBase64ToBitmap(b64) else null
+        }
+    }
+    val hasImage = localImageFile != null ||
+        message.localImageUri != null ||
+        generatedBitmap != null ||
+        (!message.imageUrl.isNullOrBlank() && !imageLoadFailed)
 
     if (showEditDialog) {
         AlertDialog(
@@ -1544,8 +1603,37 @@ fun ChatMessageItem(
             modifier = Modifier.widthIn(max = 320.dp)
         ) {
             Column(modifier = Modifier.padding(12.dp)) {
-                // Optional attached image preview in user bubble
-                if (message.localImageUri != null) {
+                // Image Display: prefer private internal file -> temporary Uri -> legacy Base64 Bitmap -> legacy URL
+                if (localImageFile != null) {
+                    if (isUser) {
+                        AsyncImage(
+                            model = localImageFile,
+                            contentDescription = "User attached image",
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(180.dp)
+                                .clip(RoundedCornerShape(10.dp)),
+                            contentScale = ContentScale.Crop
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .border(1.2.dp, CyberCyan.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
+                        ) {
+                            AsyncImage(
+                                model = localImageFile,
+                                contentDescription = "Generated Image",
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 180.dp, max = 320.dp),
+                                contentScale = ContentScale.Fit
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                } else if (message.localImageUri != null) {
                     AsyncImage(
                         model = message.localImageUri,
                         contentDescription = "User attached image",
@@ -1556,10 +1644,7 @@ fun ChatMessageItem(
                         contentScale = ContentScale.Crop
                     )
                     Spacer(modifier = Modifier.height(8.dp))
-                }
-
-                // AI Generated image display
-                if (generatedBitmap != null) {
+                } else if (generatedBitmap != null) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1576,27 +1661,44 @@ fun ChatMessageItem(
                         )
                     }
                     Spacer(modifier = Modifier.height(8.dp))
-                } else if (!message.imageUrl.isNullOrBlank() && !message.imageUrl.startsWith("data:")) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .border(1.2.dp, CyberCyan.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
-                    ) {
-                        AsyncImage(
-                            model = message.imageUrl,
-                            contentDescription = "Generated Image",
+                } else if (!message.imageUrl.isNullOrBlank() && !message.imageUrl.startsWith("data:", ignoreCase = true)) {
+                    if (!imageLoadFailed) {
+                        Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(min = 180.dp, max = 320.dp),
-                            contentScale = ContentScale.Fit
-                        )
+                                .clip(RoundedCornerShape(12.dp))
+                                .border(1.2.dp, CyberCyan.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
+                        ) {
+                            AsyncImage(
+                                model = message.imageUrl,
+                                contentDescription = "Chat Image",
+                                onError = { imageLoadFailed = true },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 180.dp, max = 320.dp),
+                                contentScale = ContentScale.Fit
+                            )
+                        }
+                    } else {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = Color(0xFF0F172A),
+                            border = BorderStroke(1.dp, Color(0xFF334155)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "تصویر قدیمی در حافظه دستگاه یافت نشد.",
+                                color = TextSecondaryDark,
+                                fontSize = 11.5.sp,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                            )
+                        }
                     }
                     Spacer(modifier = Modifier.height(8.dp))
                 }
 
-                // Image Actions Row (Download and Edit) - available on any image
-                if (hasImage) {
+                // Image Actions Row (Download and Edit) - available on any reachable image
+                if (hasImage && !imageLoadFailed) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1614,11 +1716,20 @@ fun ChatMessageItem(
                                     isSavingImage = true
                                     scope.launch {
                                         try {
-                                            ImageSaver.saveImage(
-                                                context = context,
-                                                bitmap = generatedBitmap,
-                                                base64Data = message.generatedImageBase64 ?: message.imageUrl
-                                            )
+                                            val saved = withContext(Dispatchers.IO) {
+                                                ImageSaver.saveImage(
+                                                    context = context,
+                                                    bitmap = generatedBitmap,
+                                                    base64Data = message.generatedImageBase64 ?: message.imageUrl,
+                                                    localFile = localImageFile,
+                                                    imageUri = message.localImageUri
+                                                )
+                                            }
+                                            Toast.makeText(
+                                                context,
+                                                if (saved) "تصویر در گالری ذخیره شد" else "خطا در ذخیره تصویر در گالری",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
                                         } finally {
                                             isSavingImage = false
                                         }

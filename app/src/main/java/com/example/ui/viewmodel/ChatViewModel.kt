@@ -11,6 +11,7 @@ import com.example.data.model.MessageSender
 import com.example.data.model.SubscriptionStatusResponse
 import com.example.data.model.UiChatMessage
 import com.example.data.repository.ChatRepository
+import com.example.util.LocalImageStorage
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -112,10 +113,13 @@ class ChatViewModel(
             val localMsgs = chatRepository.getLocalMessagesList(conversationId)
             val uiMsgs = localMsgs.map { m ->
                 val sender = if (m.sender == "user") MessageSender.USER else MessageSender.AI
+                val storedImg = m.imageUrl
+                val isLocalFile = LocalImageStorage.isLocalRelativePath(storedImg)
                 UiChatMessage(
                     sender = sender,
                     text = m.content,
-                    imageUrl = m.imageUrl
+                    localImagePath = if (isLocalFile) storedImg else null,
+                    imageUrl = storedImg
                 )
             }
             _uiState.update { it.copy(messages = uiMsgs) }
@@ -171,7 +175,7 @@ class ChatViewModel(
         val genRem = currentStatus?.effectiveImageGenerationRemaining ?: 8
 
         if (!isPaid && genRem <= 0) {
-            _uiState.update { it.copy(errorMessage = "سهمیه ساخت تصویر شما به پایان رسیده است. لطفاً اشتراک خود را ارتقا دهید.") }
+            _uiState.update { it.copy(errorMessage = ChatRepository.QUOTA_EXHAUSTED_MESSAGE) }
             return
         }
 
@@ -200,11 +204,15 @@ class ChatViewModel(
             )
 
             result.onSuccess { response ->
+                val localPath = response.localGeneratedImagePath
                 val aiMessage = UiChatMessage(
                     sender = MessageSender.AI,
                     text = "",
-                    generatedImageBase64 = response.imageBase64,
-                    imageUrl = "data:${response.mimeType ?: "image/jpeg"};base64,${response.imageBase64}",
+                    localImagePath = localPath,
+                    generatedImageBase64 = if (localPath == null) response.imageBase64 else null,
+                    imageUrl = localPath ?: response.imageBase64?.let {
+                        "data:${response.mimeType ?: "image/jpeg"};base64,$it"
+                    },
                     modelBadge = null
                 )
 
@@ -269,11 +277,11 @@ class ChatViewModel(
 
         if (!isPaid) {
             if (imageUri != null && analysisRem <= 0) {
-                _uiState.update { it.copy(errorMessage = "سهمیه تحلیل تصویر شما به پایان رسیده است. لطفاً به Pro ارتقا دهید.") }
+                _uiState.update { it.copy(errorMessage = ChatRepository.QUOTA_EXHAUSTED_MESSAGE) }
                 return
             }
             if (imageUri == null && chatRem <= 0) {
-                _uiState.update { it.copy(errorMessage = "سهمیه پیام متنی شما به پایان رسیده است. لطفاً به Pro ارتقا دهید.") }
+                _uiState.update { it.copy(errorMessage = ChatRepository.QUOTA_EXHAUSTED_MESSAGE) }
                 return
             }
         }
@@ -316,12 +324,15 @@ class ChatViewModel(
 
             result.onSuccess { response ->
                 val hasGeneratedImage = !response.effectiveImageBase64.isNullOrBlank()
+                val localGenPath = response.localGeneratedImagePath
+                val localUserPath = response.localUserImagePath
                 val aiText = if (hasGeneratedImage) "" else (response.reply ?: response.message?.content ?: "پاسخی دریافت نشد.")
                 val aiMessage = UiChatMessage(
                     sender = MessageSender.AI,
                     text = aiText,
-                    generatedImageBase64 = response.effectiveImageBase64,
-                    imageUrl = if (hasGeneratedImage) "data:${response.effectiveMimeType};base64,${response.effectiveImageBase64}" else null,
+                    localImagePath = localGenPath,
+                    generatedImageBase64 = if (hasGeneratedImage && localGenPath == null) response.effectiveImageBase64 else null,
+                    imageUrl = localGenPath ?: if (hasGeneratedImage) "data:${response.effectiveMimeType};base64,${response.effectiveImageBase64}" else null,
                     modelBadge = null
                 )
                 val effectiveId = response.effectiveId ?: convIdToSend
@@ -342,8 +353,17 @@ class ChatViewModel(
                         imageGenerationRemaining = gRem,
                         imageRemaining = aRem
                     )
+                    val updatedMessages = if (localUserPath != null) {
+                        current.messages.map { msg ->
+                            if (msg.id == userMessage.id) {
+                                msg.copy(localImagePath = localUserPath, imageUrl = localUserPath)
+                            } else msg
+                        }
+                    } else {
+                        current.messages
+                    }
                     current.copy(
-                        messages = current.messages + aiMessage,
+                        messages = updatedMessages + aiMessage,
                         isSending = false,
                         activeConversationId = effectiveId ?: current.activeConversationId,
                         subscriptionStatus = updatedSub

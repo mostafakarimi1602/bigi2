@@ -24,7 +24,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36])
+@Config(sdk = [34])
 class SubscriptionAndBillingRobolectricTest {
 
     @Test
@@ -202,5 +202,39 @@ class SubscriptionAndBillingRobolectricTest {
         assertTrue(updatedState.diagnostics.monthProductFound)
         assertTrue(updatedState.diagnostics.yearProductFound)
         assertTrue(updatedState.diagnostics.purchaseIntentAvailable)
+    }
+
+    @Test
+    fun `test application package name is com_bigigpt_chr`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        assertEquals("com.bigigpt.chr", context.packageName)
+    }
+
+    @Test
+    fun `test VerifySubscriptionRequest JSON serialization matches backend requirements`() {
+        val moshi = Moshi.Builder().build()
+        val adapter = moshi.adapter(com.example.data.model.VerifySubscriptionRequest::class.java)
+        val request = com.example.data.model.VerifySubscriptionRequest(
+            productId = "BUY_MONTH",
+            purchaseToken = "token_xyz_789",
+            plan = "BUY_MONTH",
+            sku = "BUY_MONTH"
+        )
+        val json = adapter.toJson(request)
+        assertTrue(json.contains("\"productId\":\"BUY_MONTH\""))
+        assertTrue(json.contains("\"purchaseToken\":\"token_xyz_789\""))
+        assertTrue(json.contains("\"package_name\":\"com.bigigpt.chr\""))
+        assertTrue(json.contains("\"sku\":\"BUY_MONTH\""))
+        assertTrue(json.contains("\"plan\":\"BUY_MONTH\""))
+    }
+
+    @Test
+    fun `test getBuyIntent returns error when Myket is not installed`() = kotlinx.coroutines.runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val billingManager = MyketBillingManager(context)
+        val result = billingManager.getBuyIntent("BUY_MONTH")
+        assertTrue(result is BuyIntentResult.Error)
+        val error = result as BuyIntentResult.Error
+        assertTrue(error.message.contains("مایکت"))
     }
 }

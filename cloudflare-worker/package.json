@@ -1,0 +1,17 @@
+{
+  "name": "bigi-gpt-worker",
+  "version": "1.0.0",
+  "description": "BIGI GPT Cloudflare Worker Backend (D1 + R2 + Workers AI + Groq)",
+  "main": "src/index.js",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "migrate:local": "wrangler d1 execute bigi-gpt-db-01 --local --file=./migrations/0001_initial_schema.sql",
+    "migrate:remote": "wrangler d1 execute bigi-gpt-db-01 --remote --file=./migrations/0001_initial_schema.sql"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "wrangler": "^4.157.0"
+  }
+}

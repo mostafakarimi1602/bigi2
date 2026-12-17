@@ -1,0 +1,51 @@
+name = "bigi-gpt-staging"
+main = "src/index.js"
+compatibility_date = "2024-11-01"
+compatibility_flags = ["nodejs_compat"]
+
+# 1. Cloudflare D1 Database Binding (Staging Isolated Database)
+[[d1_databases]]
+binding = "DB"
+database_name = "bigi-gpt-staging-db"
+database_id = "d7d36e0d-95c3-48b8-8c36-ca834be4c117"
+migrations_dir = "migrations"
+
+# 2. Cloudflare R2 Bucket Binding (User and Generated Images)
+# Note: Temporarily commented for preview account without R2 provisioning
+# [[r2_buckets]]
+# binding = "IMAGES_BUCKET"
+# bucket_name = "bigi-gpt-images"
+
+# 3. Cloudflare Workers AI Binding (Flux & SDXL image generation)
+[ai]
+binding = "AI"
+
+# 4. Scheduled Cron Trigger
+# Runs hourly to purge inactive conversations (> 7 days) and expired images (> 24 hours)
+[triggers]
+crons = ["0 * * * *"]
+
+# 5. Non-sensitive Application Variables
+[vars]
+ENVIRONMENT = "staging"
+MYKET_PACKAGE_NAME = "com.bigigpt.chr"
+GROQ_MODEL = "openai/gpt-oss-120b"
+GROQ_VISION_MODEL = "qwen/qwen3.8-27b"
+AI_SYSTEM_PROMPT = "You are BIGI GPT, a polite, smart, state-of-the-art AI assistant. You answer clearly, accurately, with a friendly tone, and fluently in the language of the user (e.g., Persian / Farsi, English, etc.)."
+FREE_DAILY_CHAT_LIMIT = "100"
+FREE_DAILY_IMAGE_ANALYSIS_LIMIT = "8"
+FREE_DAILY_IMAGE_GENERATION_LIMIT = "8"
+CONVERSATION_EXPIRATION_DAYS = "7"
+IMAGE_EXPIRATION_HOURS = "24"
+MAX_CHAT_MESSAGE_LENGTH = "4000"
+MAX_IMAGE_BASE64_BYTES = "12582912"
+GROQ_FALLBACK_MODEL = "llama-3.1-8b-instant"
+GROQ_TIMEOUT_MS = "35000"
+GROQ_VISION_TIMEOUT_MS = "45000"
+FRIDAY_DISCOUNT_ENABLED = "false"
+FRIDAY_DISCOUNT_MIN = "20"
+FRIDAY_DISCOUNT_MAX = "70"
+FRIDAY_DISCOUNT_PERCENT = "40"
+CLOUDFLARE_IMAGE_MODEL = "AUTO"
+MAX_IMAGE_MODEL_ATTEMPTS = "3"
+CLOUDFLARE_TIMEOUT_MS = "45000"

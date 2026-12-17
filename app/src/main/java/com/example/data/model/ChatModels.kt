@@ -53,7 +53,9 @@ data class ChatResponse(
     @Json(name = "image_base64") val imageBase64: String? = null,
     @Json(name = "imageBase64") val imageBase64Camel: String? = null,
     @Json(name = "mime_type") val mimeType: String? = null,
-    @Json(name = "mimeType") val mimeTypeCamel: String? = null
+    @Json(name = "mimeType") val mimeTypeCamel: String? = null,
+    @Transient val localUserImagePath: String? = null,
+    @Transient val localGeneratedImagePath: String? = null
 ) {
     val effectiveId: Int?
         get() = conversationId ?: conversationIdCamel ?: chatId ?: chatIdCamel ?: id
@@ -106,7 +108,8 @@ data class AnalyzeImageResponse(
     @Json(name = "image_generation_remaining") val imageGenerationRemainingSnake: Int? = null,
     @Json(name = "imageRemaining") val imageRemaining: Int? = null,
     @Json(name = "image_remaining") val imageRemainingSnake: Int? = null,
-    @Json(name = "error") val error: String? = null
+    @Json(name = "error") val error: String? = null,
+    @Transient val localUserImagePath: String? = null
 ) {
     val effectiveId: Int?
         get() = conversationId ?: conversationIdCamel ?: chatId ?: chatIdCamel ?: id
@@ -150,7 +153,8 @@ data class GenerateImageResponse(
     @Json(name = "image_generation_remaining") val imageGenerationRemainingSnake: Int? = null,
     @Json(name = "imageRemaining") val imageRemaining: Int? = null,
     @Json(name = "image_remaining") val imageRemainingSnake: Int? = null,
-    @Json(name = "error") val error: String? = null
+    @Json(name = "error") val error: String? = null,
+    @Transient val localGeneratedImagePath: String? = null
 ) {
     val effectiveId: Int?
         get() = conversationId ?: chatId
@@ -179,6 +183,7 @@ data class UiChatMessage(
     val sender: MessageSender,
     val text: String,
     val localImageUri: Uri? = null,
+    val localImagePath: String? = null,
     val generatedImageBase64: String? = null,
     val imageUrl: String? = null,
     val timestamp: Long = System.currentTimeMillis(),

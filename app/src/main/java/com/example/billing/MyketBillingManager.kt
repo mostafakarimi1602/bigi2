@@ -235,7 +235,12 @@ class MyketBillingManager(private val context: Context) {
     fun getMyketPackageInfo(): Pair<String, Long>? {
         return try {
             val pm = context.packageManager
-            val info = pm.getPackageInfo("ir.mservices.market", 0)
+            val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageInfo("ir.mservices.market", PackageManager.PackageInfoFlags.of(0))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo("ir.mservices.market", 0)
+            }
             val versionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 info.longVersionCode
             } else {
@@ -255,15 +260,27 @@ class MyketBillingManager(private val context: Context) {
     fun isMyketInstalled(): Boolean {
         return try {
             val pm = context.packageManager
-            pm.getPackageInfo("ir.mservices.market", 0)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageInfo("ir.mservices.market", PackageManager.PackageInfoFlags.of(0))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo("ir.mservices.market", 0)
+            }
             true
-        } catch (_: PackageManager.NameNotFoundException) {
-            false
+        } catch (_: Exception) {
+            try {
+                val intent = Intent("ir.mservices.market.InAppBillingService.BIND").apply {
+                    setPackage("ir.mservices.market")
+                }
+                context.packageManager.queryIntentServices(intent, 0).isNotEmpty()
+            } catch (_: Exception) {
+                false
+            }
         }
     }
 
     /**
-     * Connects to Myket InAppBillingService trying official intent actions
+     * Connects to Myket InAppBillingService trying official intent actions with ComponentName resolution
      */
     fun startConnection() {
         if (!isMyketInstalled()) {
@@ -278,19 +295,49 @@ class MyketBillingManager(private val context: Context) {
 
         _connectionState.value = MyketConnectionState.Connecting
 
-        // Try primary Myket billing action
-        val intentPrimary = Intent("ir.mservices.market.InAppBillingService.BIND").apply {
-            setPackage("ir.mservices.market")
+        val pm = context.packageManager
+        val myketAction = "ir.mservices.market.InAppBillingService.BIND"
+        val vendingAction = "com.android.vending.billing.InAppBillingService.BIND"
+        val targetPackage = "ir.mservices.market"
+
+        // Step 1: Query PM for explicit service ComponentName to maximize IPC binding success
+        var primaryIntent: Intent? = null
+        try {
+            val qIntent = Intent(myketAction).apply { setPackage(targetPackage) }
+            val resolved = pm.queryIntentServices(qIntent, 0)
+            if (resolved.isNotEmpty()) {
+                val sInfo = resolved[0].serviceInfo
+                primaryIntent = Intent(myketAction).apply {
+                    component = ComponentName(sInfo.packageName, sInfo.name)
+                }
+            }
+        } catch (_: Exception) {}
+
+        if (primaryIntent == null) {
+            primaryIntent = Intent(myketAction).apply { setPackage(targetPackage) }
         }
 
         try {
-            val bound = context.bindService(intentPrimary, serviceConnection, Context.BIND_AUTO_CREATE)
+            val bound = context.bindService(primaryIntent, serviceConnection, Context.BIND_AUTO_CREATE)
             if (!bound) {
-                // Try fallback action
-                val intentFallback = Intent("com.android.vending.billing.InAppBillingService.BIND").apply {
-                    setPackage("ir.mservices.market")
+                // Step 2: Try fallback standard vending action with component resolution
+                var fallbackIntent: Intent? = null
+                try {
+                    val qVending = Intent(vendingAction).apply { setPackage(targetPackage) }
+                    val resolvedVending = pm.queryIntentServices(qVending, 0)
+                    if (resolvedVending.isNotEmpty()) {
+                        val sInfo = resolvedVending[0].serviceInfo
+                        fallbackIntent = Intent(vendingAction).apply {
+                            component = ComponentName(sInfo.packageName, sInfo.name)
+                        }
+                    }
+                } catch (_: Exception) {}
+
+                if (fallbackIntent == null) {
+                    fallbackIntent = Intent(vendingAction).apply { setPackage(targetPackage) }
                 }
-                val boundFallback = context.bindService(intentFallback, serviceConnection, Context.BIND_AUTO_CREATE)
+
+                val boundFallback = context.bindService(fallbackIntent, serviceConnection, Context.BIND_AUTO_CREATE)
                 if (!boundFallback) {
                     _connectionState.value = MyketConnectionState.Error("عدم امکان اتصال به سرویس پرداخت مایکت (bindService returned false).")
                 }
@@ -303,7 +350,7 @@ class MyketBillingManager(private val context: Context) {
     /**
      * Ensures connection is active, waiting if currently connecting or disconnected.
      */
-    suspend fun ensureConnected(timeoutMs: Long = 5000): Boolean = withContext(Dispatchers.IO) {
+    suspend fun ensureConnected(timeoutMs: Long = 7000): Boolean = withContext(Dispatchers.IO) {
         if (!isMyketInstalled()) {
             _connectionState.value = MyketConnectionState.MyketNotInstalled
             return@withContext false
@@ -348,15 +395,26 @@ class MyketBillingManager(private val context: Context) {
      */
     suspend fun querySkuDetails(productIds: List<String>): Map<String, SkuDetails> = withContext(Dispatchers.IO) {
         ensureConnected()
-        val bridge = billingBridge ?: return@withContext emptyMap()
+        var currentBridge: IBillingServiceBridge = billingBridge ?: return@withContext emptyMap()
         val resultMap = mutableMapOf<String, SkuDetails>()
+        val pkgName = context.packageName
 
         for (itemType in listOf("subs", "inapp")) {
             try {
                 val queryBundle = Bundle().apply {
                     putStringArrayList("ITEM_ID_LIST", ArrayList(productIds))
                 }
-                val skuDetailsBundle = bridge.getSkuDetails(3, context.packageName, itemType, queryBundle)
+                var skuDetailsBundle: Bundle? = null
+                try {
+                    skuDetailsBundle = currentBridge.getSkuDetails(3, pkgName, itemType, queryBundle)
+                } catch (e: SecurityException) {
+                    val alt = createAlternateBridge(rawBinder, currentBridge.descriptor)
+                    if (alt != null) {
+                        currentBridge = alt
+                        billingBridge = alt
+                        skuDetailsBundle = currentBridge.getSkuDetails(3, pkgName, itemType, queryBundle)
+                    }
+                }
                 val responseCode = skuDetailsBundle?.getInt("RESPONSE_CODE", -1) ?: -1
 
                 if (responseCode == 0 && skuDetailsBundle != null) {
@@ -397,8 +455,8 @@ class MyketBillingManager(private val context: Context) {
         }
 
         val connected = ensureConnected()
-        val bridge = billingBridge
-        if (!connected || bridge == null) {
+        val initialBridge = billingBridge
+        if (!connected || initialBridge == null) {
             val errState = _connectionState.value
             val msg = if (errState is MyketConnectionState.Error) {
                 "عدم امکان اتصال به مایکت: ${errState.message}"
@@ -411,15 +469,27 @@ class MyketBillingManager(private val context: Context) {
             )
         }
 
+        var currentBridge: IBillingServiceBridge = initialBridge
         val discoveredType = _skuDetailsMap.value[productId]?.type ?: "subs"
         val typesToTry = if (discoveredType == "inapp") listOf("inapp", "subs") else listOf("subs", "inapp")
+        val pkgName = context.packageName
 
         var successfulBundle: Bundle? = null
         var lastResponseCode = -1
 
         for (type in typesToTry) {
             try {
-                val bundle = bridge.getBuyIntent(3, context.packageName, productId, type, developerPayload)
+                var bundle: Bundle? = null
+                try {
+                    bundle = currentBridge.getBuyIntent(3, pkgName, productId, type, developerPayload)
+                } catch (e: SecurityException) {
+                    val alt = createAlternateBridge(rawBinder, currentBridge.descriptor)
+                    if (alt != null) {
+                        currentBridge = alt
+                        billingBridge = alt
+                        bundle = currentBridge.getBuyIntent(3, pkgName, productId, type, developerPayload)
+                    }
+                }
                 val code = bundle?.getInt("RESPONSE_CODE", -1) ?: -1
                 lastResponseCode = code
 
@@ -497,14 +567,25 @@ class MyketBillingManager(private val context: Context) {
      */
     suspend fun queryPurchases(): List<PurchaseInfo> = withContext(Dispatchers.IO) {
         ensureConnected()
-        val bridge = billingBridge ?: return@withContext emptyList()
+        var currentBridge: IBillingServiceBridge = billingBridge ?: return@withContext emptyList()
         val purchases = mutableListOf<PurchaseInfo>()
+        val pkgName = context.packageName
 
         for (itemType in listOf("subs", "inapp")) {
             try {
                 var continuationToken: String? = null
                 do {
-                    val bundle = bridge.getPurchases(3, context.packageName, itemType, continuationToken)
+                    var bundle: Bundle? = null
+                    try {
+                        bundle = currentBridge.getPurchases(3, pkgName, itemType, continuationToken)
+                    } catch (e: SecurityException) {
+                        val alt = createAlternateBridge(rawBinder, currentBridge.descriptor)
+                        if (alt != null) {
+                            currentBridge = alt
+                            billingBridge = alt
+                            bundle = currentBridge.getPurchases(3, pkgName, itemType, continuationToken)
+                        }
+                    }
                     val responseCode = bundle?.getInt("RESPONSE_CODE", -1) ?: -1
                     if (responseCode == 0 && bundle != null) {
                         bundle.classLoader = context.classLoader

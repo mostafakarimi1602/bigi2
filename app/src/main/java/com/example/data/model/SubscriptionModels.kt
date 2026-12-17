@@ -5,10 +5,12 @@ import com.squareup.moshi.JsonClass
 
 @JsonClass(generateAdapter = true)
 data class VerifySubscriptionRequest(
-    @Json(name = "plan") val plan: String,
+    @Json(name = "productId") val productId: String,
+    @Json(name = "purchaseToken") val purchaseToken: String,
+    @Json(name = "plan") val plan: String = productId,
     @Json(name = "package_name") val packageName: String = "com.bigigpt.chr",
-    @Json(name = "sku") val sku: String,
-    @Json(name = "purchase_token") val purchaseToken: String
+    @Json(name = "sku") val sku: String = productId,
+    @Json(name = "purchase_token") val purchaseTokenSnake: String = purchaseToken
 )
 
 @JsonClass(generateAdapter = true)

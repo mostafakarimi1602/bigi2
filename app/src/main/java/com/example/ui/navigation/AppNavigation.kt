@@ -130,8 +130,11 @@ fun AppNavigation(
                         onGenerateImage = { chatViewModel.generateImage() },
                         onNewChat = { chatViewModel.startNewChat() },
                         onOpenSubscription = {
-                            subscriptionViewModel.refreshAll()
-                            currentScreen = AppScreen.SUBSCRIPTION
+                            if (currentScreen != AppScreen.SUBSCRIPTION) {
+                                chatViewModel.clearError()
+                                subscriptionViewModel.refreshAll()
+                                currentScreen = AppScreen.SUBSCRIPTION
+                            }
                         },
                         onLogout = {
                             authViewModel.logout()

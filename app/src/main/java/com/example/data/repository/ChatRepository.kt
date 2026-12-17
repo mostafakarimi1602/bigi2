@@ -23,6 +23,7 @@ import com.example.data.model.HistoryMessageItem
 import com.example.data.model.SubscriptionStatusResponse
 import com.example.data.model.VerifySubscriptionResponse
 import com.example.data.remote.ApiClient
+import com.example.util.LocalImageStorage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -30,7 +31,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
-import java.io.InputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -41,6 +41,17 @@ class ChatRepository(
     val authPreferences: AuthPreferences,
     private val chatDao: ChatDao = ChatDatabase.getInstance(context).chatDao()
 ) {
+    companion object {
+        const val QUOTA_EXHAUSTED_MESSAGE = "سهمیه شما تمام شده است لطفا به Pro ارتقا دهید."
+    }
+
+    private data class ApiErrorDetails(
+        val message: String?,
+        val errorCode: String?,
+        val quotaExhausted: Boolean,
+        val action: String?
+    )
+
     private val _subscriptionStatusFlow = MutableStateFlow<SubscriptionStatusResponse?>(null)
     val subscriptionStatusFlow: StateFlow<SubscriptionStatusResponse?> = _subscriptionStatusFlow.asStateFlow()
 
@@ -61,8 +72,51 @@ class ChatRepository(
     fun getLocalMessagesForConversation(conversationId: Int): Flow<List<LocalMessageEntity>> =
         chatDao.getMessagesForConversation(conversationId)
 
-    suspend fun getLocalMessagesList(conversationId: Int): List<LocalMessageEntity> =
-        chatDao.getMessagesListForConversation(conversationId)
+    suspend fun getLocalMessagesList(conversationId: Int): List<LocalMessageEntity> = withContext(Dispatchers.IO) {
+        val rawMessages = chatDao.getMessagesListForConversation(conversationId)
+        rawMessages.map { msg ->
+            val stored = msg.imageUrl
+            when {
+                stored.isNullOrBlank() -> msg
+                LocalImageStorage.isLocalRelativePath(stored) -> msg
+                LocalImageStorage.isLegacyDataUri(stored) -> {
+                    val migratedPath = LocalImageStorage.saveImageFromBase64(context, stored)
+                    if (migratedPath != null && LocalImageStorage.resolveLocalFile(context, migratedPath) != null) {
+                        val updated = msg.copy(imageUrl = migratedPath)
+                        try {
+                            chatDao.insertMessage(updated)
+                            updated
+                        } catch (_: Exception) {
+                            LocalImageStorage.deleteLocalFile(context, migratedPath)
+                            msg
+                        }
+                    } else {
+                        msg
+                    }
+                }
+                LocalImageStorage.isLegacyContentUri(stored) -> {
+                    val copiedPath = try {
+                        LocalImageStorage.saveImageFromUri(context, Uri.parse(stored))
+                    } catch (_: Exception) {
+                        null
+                    }
+                    if (copiedPath != null && LocalImageStorage.resolveLocalFile(context, copiedPath) != null) {
+                        val updated = msg.copy(imageUrl = copiedPath)
+                        try {
+                            chatDao.insertMessage(updated)
+                            updated
+                        } catch (_: Exception) {
+                            LocalImageStorage.deleteLocalFile(context, copiedPath)
+                            msg
+                        }
+                    } else {
+                        msg
+                    }
+                }
+                else -> msg
+            }
+        }
+    }
 
     fun updateUsageState(
         chatRemaining: Int,
@@ -198,8 +252,16 @@ class ChatRepository(
 
     suspend fun deleteConversation(conversationId: Int): Result<Boolean> = withContext(Dispatchers.IO) {
         try {
+            val messagesToDelete = chatDao.getMessagesListForConversation(conversationId)
+            val localImagePaths = messagesToDelete
+                .mapNotNull { it.imageUrl }
+                .filter { LocalImageStorage.isLocalRelativePath(it) }
+                .distinct()
+
             chatDao.deleteConversation(conversationId)
             chatDao.deleteMessagesForConversation(conversationId)
+            LocalImageStorage.deleteConversationImages(context, localImagePaths)
+
             try {
                 apiClient.getApiService().deleteConversation(conversationId)
             } catch (netErr: Exception) {
@@ -219,13 +281,34 @@ class ChatRepository(
         imageUri: Uri? = null,
         history: List<HistoryMessageItem>? = null
     ): Result<ChatResponse> = withContext(Dispatchers.IO) {
+        var savedUserImagePath: String? = null
+        var createdNewUserFile = false
         try {
             var imageBase64: String? = null
             var mimeType: String? = null
             if (imageUri != null) {
-                val pair = uriToBase64(imageUri)
-                imageBase64 = pair?.first
-                mimeType = pair?.second
+                val existingLocal = LocalImageStorage.resolveLocalFile(context, imageUri.toString())
+                if (existingLocal != null) {
+                    savedUserImagePath = "${LocalImageStorage.LOCAL_PATH_PREFIX}${existingLocal.name}"
+                } else {
+                    savedUserImagePath = LocalImageStorage.saveImageFromUri(context, imageUri)
+                        ?: return@withContext Result.failure(
+                            Exception("خطا در ذخیره تصویر در حافظه داخلی دستگاه. لطفاً دوباره تلاش کنید.")
+                        )
+                    createdNewUserFile = true
+                }
+
+                val pair = LocalImageStorage.fileToBase64(context, savedUserImagePath)
+                if (pair == null) {
+                    if (createdNewUserFile) {
+                        LocalImageStorage.deleteLocalFile(context, savedUserImagePath)
+                    }
+                    return@withContext Result.failure(
+                        Exception("خطا در آماده‌سازی تصویر برای ارسال به سرور.")
+                    )
+                }
+                imageBase64 = pair.first
+                mimeType = pair.second
             }
 
             var effConvId = conversationId
@@ -255,6 +338,23 @@ class ChatRepository(
                 val content = body.message?.content ?: body.reply ?: ""
                 val hasImage = !body.effectiveImageBase64.isNullOrBlank()
                 if (body.success && (content.isNotBlank() || hasImage)) {
+                    var savedGeneratedPath: String? = null
+                    if (hasImage) {
+                        savedGeneratedPath = LocalImageStorage.saveImageFromBase64(
+                            context = context,
+                            base64Data = body.effectiveImageBase64!!,
+                            mimeTypeHint = body.effectiveMimeType
+                        )
+                        if (savedGeneratedPath == null || LocalImageStorage.resolveLocalFile(context, savedGeneratedPath) == null) {
+                            if (createdNewUserFile) {
+                                LocalImageStorage.deleteLocalFile(context, savedUserImagePath)
+                            }
+                            return@withContext Result.failure(
+                                Exception("خطا در ذخیره تصویر تولیدشده در حافظه داخلی دستگاه.")
+                            )
+                        }
+                    }
+
                     val isImage = imageUri != null
                     val serverChat = body.effectiveChatRemaining
                         ?: if (!isImage && !hasImage) (authPreferences.getChatRemaining() - 1).coerceAtLeast(0) else authPreferences.getChatRemaining()
@@ -271,9 +371,6 @@ class ChatRepository(
 
                     val nowStr = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
                     val returnedConvId = body.effectiveId ?: effConvId
-                    val assistantImageUrl = if (hasImage) {
-                        "data:${body.effectiveMimeType};base64,${body.effectiveImageBase64}"
-                    } else null
 
                     try {
                         chatDao.insertConversation(
@@ -289,7 +386,7 @@ class ChatRepository(
                                 conversationId = returnedConvId,
                                 sender = "user",
                                 content = message,
-                                imageUrl = imageUri?.toString(),
+                                imageUrl = savedUserImagePath,
                                 createdAt = nowStr
                             )
                         )
@@ -298,7 +395,7 @@ class ChatRepository(
                                 conversationId = returnedConvId,
                                 sender = "assistant",
                                 content = if (hasImage) "" else content,
-                                imageUrl = assistantImageUrl,
+                                imageUrl = savedGeneratedPath,
                                 createdAt = nowStr
                             )
                         )
@@ -314,15 +411,25 @@ class ChatRepository(
                             chatRemaining = serverChat,
                             imageRemaining = serverAnalysis,
                             imageAnalysisRemaining = serverAnalysis,
-                            imageGenerationRemaining = serverGeneration
+                            imageGenerationRemaining = serverGeneration,
+                            localUserImagePath = savedUserImagePath,
+                            localGeneratedImagePath = savedGeneratedPath
                         )
                     )
                 } else {
+                    if (createdNewUserFile) {
+                        LocalImageStorage.deleteLocalFile(context, savedUserImagePath)
+                    }
                     Result.failure(Exception(body.error ?: "پاسخی از مدل هوش مصنوعی دریافت نشد."))
                 }
             } else {
+                if (createdNewUserFile) {
+                    LocalImageStorage.deleteLocalFile(context, savedUserImagePath)
+                }
                 val rawErr = response.errorBody()?.string()
-                val (errorMsg, errorCode) = parseErrorDetails(rawErr)
+                val errDetails = parseApiError(rawErr)
+                val errorMsg = errDetails.message
+                val errorCode = errDetails.errorCode
                 // Only genuinely expired JWT from auth middleware should clear session
                 if ((response.code() == 401 || response.code() == 403) &&
                     (errorMsg?.contains("نشست کاربری شما نامعتبر") == true || errorMsg?.contains("توکن احراز هویت") == true)
@@ -330,20 +437,36 @@ class ChatRepository(
                     authPreferences.clearSession()
                 }
 
-                if (response.code() == 429) {
-                    if (errorCode == "CHAT_LIMIT_REACHED" || errorCode == "DAILY_LIMIT_REACHED") {
-                        updateUsageState(
-                            chatRemaining = 0,
-                            imageRemaining = _subscriptionStatusFlow.value?.effectiveImageRemaining ?: 6
-                        )
-                        return@withContext Result.failure(Exception(errorMsg ?: "اعتبار پیام متنی شما تمام شده است."))
-                    } else if (errorCode == "IMAGE_LIMIT_REACHED") {
-                        updateUsageState(
-                            chatRemaining = _subscriptionStatusFlow.value?.effectiveChatRemaining ?: 100,
-                            imageRemaining = 0
-                        )
-                        return@withContext Result.failure(Exception(errorMsg ?: "اعتبار تحلیل تصویر شما تمام شده است."))
+                if (response.code() == 429 && errDetails.quotaExhausted) {
+                    val currentStatus = _subscriptionStatusFlow.value
+                    val curChat = currentStatus?.effectiveChatRemaining ?: authPreferences.getChatRemaining()
+                    val curAnalysis = currentStatus?.effectiveImageAnalysisRemaining ?: authPreferences.getImageAnalysisRemaining()
+                    val curGen = currentStatus?.effectiveImageGenerationRemaining ?: authPreferences.getImageGenerationRemaining()
+
+                    when {
+                        imageUri != null || errDetails.action == "image_analysis" || errorCode == "IMAGE_LIMIT_REACHED" -> {
+                            updateUsageState(
+                                chatRemaining = curChat,
+                                imageAnalysisRemaining = 0,
+                                imageGenerationRemaining = curGen
+                            )
+                        }
+                        errDetails.action == "image_generation" || errorCode == "IMAGE_GENERATION_LIMIT_REACHED" -> {
+                            updateUsageState(
+                                chatRemaining = curChat,
+                                imageAnalysisRemaining = curAnalysis,
+                                imageGenerationRemaining = 0
+                            )
+                        }
+                        else -> {
+                            updateUsageState(
+                                chatRemaining = 0,
+                                imageAnalysisRemaining = curAnalysis,
+                                imageGenerationRemaining = curGen
+                            )
+                        }
                     }
+                    return@withContext Result.failure(Exception(errorMsg ?: QUOTA_EXHAUSTED_MESSAGE))
                 }
 
                 val fallbackMsg = when (response.code()) {
@@ -360,6 +483,9 @@ class ChatRepository(
                 Result.failure(Exception(errorMsg ?: fallbackMsg))
             }
         } catch (e: Exception) {
+            if (createdNewUserFile) {
+                LocalImageStorage.deleteLocalFile(context, savedUserImagePath)
+            }
             Result.failure(Exception(resolveNetworkError(e)))
         }
     }
@@ -369,9 +495,25 @@ class ChatRepository(
         prompt: String? = null,
         conversationId: Int? = null
     ): Result<AnalyzeImageResponse> = withContext(Dispatchers.IO) {
+        var savedUserImagePath: String? = null
+        var createdNewUserFile = false
         try {
-            val pair = uriToBase64(imageUri)
-                ?: return@withContext Result.failure(Exception("قادر به خواندن تصویر انتخابی نیست."))
+            val existingLocal = LocalImageStorage.resolveLocalFile(context, imageUri.toString())
+            if (existingLocal != null) {
+                savedUserImagePath = "${LocalImageStorage.LOCAL_PATH_PREFIX}${existingLocal.name}"
+            } else {
+                savedUserImagePath = LocalImageStorage.saveImageFromUri(context, imageUri)
+                    ?: return@withContext Result.failure(Exception("قادر به ذخیره تصویر انتخابی در حافظه داخلی نیست."))
+                createdNewUserFile = true
+            }
+
+            val pair = LocalImageStorage.fileToBase64(context, savedUserImagePath)
+            if (pair == null) {
+                if (createdNewUserFile) {
+                    LocalImageStorage.deleteLocalFile(context, savedUserImagePath)
+                }
+                return@withContext Result.failure(Exception("قادر به خواندن تصویر انتخابی نیست."))
+            }
 
             val effConvId = conversationId ?: (System.currentTimeMillis() % 1000000).toInt()
             val request = AnalyzeImageRequest(
@@ -414,7 +556,7 @@ class ChatRepository(
                                 conversationId = returnedConvId,
                                 sender = "user",
                                 content = prompt ?: "تحلیل تصویر",
-                                imageUrl = imageUri.toString(),
+                                imageUrl = savedUserImagePath,
                                 createdAt = nowStr
                             )
                         )
@@ -440,35 +582,50 @@ class ChatRepository(
                             chatRemaining = serverChat,
                             imageRemaining = serverAnalysis,
                             imageAnalysisRemaining = serverAnalysis,
-                            imageGenerationRemaining = serverGeneration
+                            imageGenerationRemaining = serverGeneration,
+                            localUserImagePath = savedUserImagePath
                         )
                     )
                 } else {
+                    if (createdNewUserFile) {
+                        LocalImageStorage.deleteLocalFile(context, savedUserImagePath)
+                    }
                     Result.failure(Exception(body.error ?: "خطا در تحلیل تصویر."))
                 }
             } else {
+                if (createdNewUserFile) {
+                    LocalImageStorage.deleteLocalFile(context, savedUserImagePath)
+                }
                 val rawErr = response.errorBody()?.string()
-                val (errorMsg, errorCode) = parseErrorDetails(rawErr)
+                val errDetails = parseApiError(rawErr)
+                val errorMsg = errDetails.message
+                val errorCode = errDetails.errorCode
                 if ((response.code() == 401 || response.code() == 403) &&
                     (errorMsg?.contains("نشست کاربری شما نامعتبر") == true || errorMsg?.contains("توکن احراز هویت") == true)
                 ) {
                     authPreferences.clearSession()
                 }
 
-                if (response.code() == 429) {
-                    if (errorCode == "IMAGE_LIMIT_REACHED") {
-                        updateUsageState(
-                            chatRemaining = _subscriptionStatusFlow.value?.effectiveChatRemaining ?: 100,
-                            imageRemaining = 0
-                        )
-                        return@withContext Result.failure(Exception(errorMsg ?: "اعتبار تحلیل تصویر شما تمام شده است."))
-                    } else if (errorCode == "CHAT_LIMIT_REACHED" || errorCode == "DAILY_LIMIT_REACHED") {
+                if (response.code() == 429 && errDetails.quotaExhausted) {
+                    val currentStatus = _subscriptionStatusFlow.value
+                    val curChat = currentStatus?.effectiveChatRemaining ?: authPreferences.getChatRemaining()
+                    val curAnalysis = currentStatus?.effectiveImageAnalysisRemaining ?: authPreferences.getImageAnalysisRemaining()
+                    val curGen = currentStatus?.effectiveImageGenerationRemaining ?: authPreferences.getImageGenerationRemaining()
+
+                    if (errorCode == "CHAT_LIMIT_REACHED" || errorCode == "DAILY_LIMIT_REACHED") {
                         updateUsageState(
                             chatRemaining = 0,
-                            imageRemaining = _subscriptionStatusFlow.value?.effectiveImageRemaining ?: 6
+                            imageAnalysisRemaining = curAnalysis,
+                            imageGenerationRemaining = curGen
                         )
-                        return@withContext Result.failure(Exception(errorMsg ?: "اعتبار پیام متنی شما تمام شده است."))
+                    } else {
+                        updateUsageState(
+                            chatRemaining = curChat,
+                            imageAnalysisRemaining = 0,
+                            imageGenerationRemaining = curGen
+                        )
                     }
+                    return@withContext Result.failure(Exception(errorMsg ?: QUOTA_EXHAUSTED_MESSAGE))
                 }
 
                 val fallbackMsg = when (response.code()) {
@@ -483,6 +640,9 @@ class ChatRepository(
                 Result.failure(Exception(errorMsg ?: fallbackMsg))
             }
         } catch (e: Exception) {
+            if (createdNewUserFile) {
+                LocalImageStorage.deleteLocalFile(context, savedUserImagePath)
+            }
             Result.failure(Exception(resolveNetworkError(e)))
         }
     }
@@ -510,6 +670,17 @@ class ChatRepository(
             if (response.isSuccessful && response.body() != null) {
                 val body = response.body()!!
                 if (body.success && !body.imageBase64.isNullOrBlank()) {
+                    val savedGeneratedPath = LocalImageStorage.saveImageFromBase64(
+                        context = context,
+                        base64Data = body.imageBase64,
+                        mimeTypeHint = body.mimeType
+                    )
+                    if (savedGeneratedPath == null || LocalImageStorage.resolveLocalFile(context, savedGeneratedPath) == null) {
+                        return@withContext Result.failure(
+                            Exception("خطا در ذخیره تصویر تولیدشده در حافظه داخلی دستگاه.")
+                        )
+                    }
+
                     val serverChat = body.effectiveChatRemaining ?: authPreferences.getChatRemaining()
                     val serverAnalysis = body.effectiveImageAnalysisRemaining ?: authPreferences.getImageAnalysisRemaining()
                     val serverGeneration = body.effectiveImageGenerationRemaining
@@ -523,7 +694,6 @@ class ChatRepository(
 
                     val nowStr = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
                     val returnedConvId = body.effectiveId ?: effConvId
-                    val dataUri = "data:${body.mimeType ?: "image/jpeg"};base64,${body.imageBase64}"
 
                     try {
                         chatDao.insertConversation(
@@ -548,7 +718,7 @@ class ChatRepository(
                                 conversationId = returnedConvId,
                                 sender = "assistant",
                                 content = "",
-                                imageUrl = dataUri,
+                                imageUrl = savedGeneratedPath,
                                 createdAt = nowStr
                             )
                         )
@@ -563,7 +733,8 @@ class ChatRepository(
                             chatRemaining = serverChat,
                             imageAnalysisRemaining = serverAnalysis,
                             imageGenerationRemaining = serverGeneration,
-                            imageRemaining = serverGeneration
+                            imageRemaining = serverGeneration,
+                            localGeneratedImagePath = savedGeneratedPath
                         )
                     )
                 } else {
@@ -571,20 +742,25 @@ class ChatRepository(
                 }
             } else {
                 val rawErr = response.errorBody()?.string()
-                val (errorMsg, errorCode) = parseErrorDetails(rawErr)
+                val errDetails = parseApiError(rawErr)
+                val errorMsg = errDetails.message
                 if ((response.code() == 401 || response.code() == 403) &&
                     (errorMsg?.contains("نشست کاربری شما نامعتبر") == true || errorMsg?.contains("توکن احراز هویت") == true)
                 ) {
                     authPreferences.clearSession()
                 }
 
-                if (response.code() == 429 || errorCode == "IMAGE_LIMIT_REACHED" || errorCode == "IMAGE_GENERATION_LIMIT_REACHED") {
+                if ((response.code() == 429 && errDetails.quotaExhausted) ||
+                    errDetails.errorCode == "IMAGE_LIMIT_REACHED" ||
+                    errDetails.errorCode == "IMAGE_GENERATION_LIMIT_REACHED"
+                ) {
+                    val currentStatus = _subscriptionStatusFlow.value
                     updateUsageState(
-                        chatRemaining = _subscriptionStatusFlow.value?.effectiveChatRemaining ?: 100,
-                        imageAnalysisRemaining = _subscriptionStatusFlow.value?.effectiveImageAnalysisRemaining ?: 8,
+                        chatRemaining = currentStatus?.effectiveChatRemaining ?: authPreferences.getChatRemaining(),
+                        imageAnalysisRemaining = currentStatus?.effectiveImageAnalysisRemaining ?: authPreferences.getImageAnalysisRemaining(),
                         imageGenerationRemaining = 0
                     )
-                    return@withContext Result.failure(Exception(errorMsg ?: "سهمیه شما تمام شده است لطفا به Pro ارتقا دهید."))
+                    return@withContext Result.failure(Exception(errorMsg ?: QUOTA_EXHAUSTED_MESSAGE))
                 }
 
                 val fallbackMsg = when (response.code()) {
@@ -631,9 +807,12 @@ class ChatRepository(
     ): Result<com.example.data.model.VerifySubscriptionResponse> = withContext(Dispatchers.IO) {
         try {
             val request = com.example.data.model.VerifySubscriptionRequest(
+                productId = sku,
+                purchaseToken = purchaseToken,
                 plan = plan,
                 sku = sku,
-                purchaseToken = purchaseToken
+                packageName = "com.bigigpt.chr",
+                purchaseTokenSnake = purchaseToken
             )
             val response = apiClient.getApiService().verifySubscription(request)
             if (response.isSuccessful && response.body() != null) {
@@ -667,33 +846,39 @@ class ChatRepository(
         }
     }
 
-    private fun uriToBase64(uri: Uri): Pair<String, String>? {
-        return try {
-            val mimeType = context.contentResolver.getType(uri) ?: "image/jpeg"
-            val inputStream: InputStream? = context.contentResolver.openInputStream(uri)
-            val bytes = inputStream?.readBytes()
-            inputStream?.close()
-            if (bytes != null) {
-                Pair(Base64.encodeToString(bytes, Base64.NO_WRAP), mimeType)
-            } else null
-        } catch (_: Exception) {
-            null
-        }
-    }
-
     private fun parseErrorMessage(errorBody: String?): String? {
-        return parseErrorDetails(errorBody).first
+        return parseApiError(errorBody).message
     }
 
-    private fun parseErrorDetails(errorBody: String?): Pair<String?, String?> {
-        if (errorBody.isNullOrBlank()) return Pair(null, null)
+    private fun parseApiError(errorBody: String?): ApiErrorDetails {
+        if (errorBody.isNullOrBlank()) {
+            return ApiErrorDetails(null, null, false, null)
+        }
         return try {
             val json = JSONObject(errorBody)
             val msg = json.optString("message", "").takeIf { it.isNotBlank() }
             val err = json.optString("error", "").takeIf { it.isNotBlank() }
-            Pair(msg ?: err, err)
+            val code = json.optString("code", "").takeIf { it.isNotBlank() } ?: err
+            val action = json.optString("action", "").takeIf { it.isNotBlank() }
+            val resolvedMsg = msg ?: err
+            val isQuotaExhausted = json.optBoolean("quotaExhausted", false) ||
+                resolvedMsg == QUOTA_EXHAUSTED_MESSAGE ||
+                err == QUOTA_EXHAUSTED_MESSAGE ||
+                code in setOf(
+                    "QUOTA_EXHAUSTED",
+                    "CHAT_LIMIT_REACHED",
+                    "DAILY_LIMIT_REACHED",
+                    "IMAGE_LIMIT_REACHED",
+                    "IMAGE_GENERATION_LIMIT_REACHED"
+                )
+            ApiErrorDetails(
+                message = resolvedMsg,
+                errorCode = code,
+                quotaExhausted = isQuotaExhausted,
+                action = action
+            )
         } catch (_: Exception) {
-            Pair(null, null)
+            ApiErrorDetails(null, null, false, null)
         }
     }
 

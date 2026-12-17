@@ -97,7 +97,8 @@ router.get('/campaign', (req, res) => {
 router.post('/verify', authenticateToken, async (req, res) => {
   try {
     const userId = req.user.id;
-    const { productId, purchaseToken } = req.body;
+    const productId = (req.body.productId || req.body.sku || req.body.plan || '').toString();
+    const purchaseToken = (req.body.purchaseToken || req.body.purchase_token || '').toString();
 
     // 1. Validate Product ID
     if (!productId || typeof productId !== 'string' || !myketService.ALLOWED_PRODUCTS.includes(productId.trim())) {
