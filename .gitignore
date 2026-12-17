@@ -29,3 +29,9 @@ keystore.properties
 *.keystore
 *.p12
 *.bks
+
+# BIGI GPT local secrets and Wrangler state
+cloudflare-worker/.dev.vars
+cloudflare-worker/.dev.vars.*
+!cloudflare-worker/.dev.vars.example
+cloudflare-worker/.wrangler/
