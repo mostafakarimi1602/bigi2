@@ -1,7 +1,12 @@
 /**
  * Quota and Subscription Service for Cloudflare Worker & D1
- * Audited for Phase 3.1: Explicit Reservation Lifecycle (token, status, created_at, expires_at),
- * Concurrency Protection, and Automatic Expiry Release.
+ *
+ * Implements:
+ * - Rolling 24-hour UTC free quota windows
+ * - Atomic reservation acquisition with bounded user-scoped expiry release
+ * - Atomic `db.batch()` usage commit gated strictly on `status = 'PENDING'`
+ * - Explicit error propagation (HTTP 503 for DB failures, never disguised as HTTP 429)
+ * - `isUnlimited` explicit flag preserved alongside legacy 999999 compatibility sentinel
  *
  * Exact quota exhaustion message:
  * "سهمیه شما تمام شده است لطفا به Pro ارتقا دهید."
@@ -10,6 +15,10 @@
 import { getAuthoritativeProEntitlement, toSqliteUtc, parseSqliteUtcMs } from './subscription.js';
 
 export const QUOTA_EXHAUSTED_MESSAGE = 'سهمیه شما تمام شده است لطفا به Pro ارتقا دهید.';
+export const QUOTA_DB_ERROR_MESSAGE = 'سرویس بررسی سهمیه موقتاً با خطا مواجه شد. لطفاً لحظاتی دیگر تلاش کنید.';
+export const QUOTA_COMMIT_FAILED_MESSAGE = 'ثبت مصرف سهمیه موقتاً با خطا مواجه شد. لطفاً دوباره تلاش کنید.';
+export const DEFAULT_RESERVATION_RELEASE_LIMIT = 25;
+export const MAX_RESERVATION_RELEASE_LIMIT = 500;
 
 export const LIMITS = {
   FREE: {
@@ -23,6 +32,14 @@ export const LIMITS = {
     IMAGE_GENERATION: 999999
   }
 };
+
+function createQuotaDbError(message = QUOTA_DB_ERROR_MESSAGE, code = 'QUOTA_DB_ERROR', cause = null) {
+  const err = new Error(message);
+  err.statusCode = 503;
+  err.code = code;
+  if (cause) err.cause = cause;
+  return err;
+}
 
 function resolveNowContext(options = {}) {
   const inputDate = options?.now instanceof Date
@@ -70,19 +87,45 @@ export async function getUserSubscription(db, userId, options = {}) {
 }
 
 /**
- * Release all expired pending reservations across the database
+ * Bounded release of expired pending reservations.
+ * Scoped to `options.userId` when supplied so hot-path quota checks never perform
+ * an unbounded global table scan.
  */
 export async function releaseExpiredReservations(db, options = {}) {
+  if (!db) return 0;
   try {
     const { nowUtc } = resolveNowContext(options);
-    const res = await db.prepare(
-      `UPDATE quota_reservations
-       SET status = 'EXPIRED'
-       WHERE status = 'PENDING' AND expires_at <= ?`
-    ).bind(nowUtc).run();
+    const requestedLimit = Number.parseInt(String(options?.limit ?? DEFAULT_RESERVATION_RELEASE_LIMIT), 10);
+    const limit = Number.isFinite(requestedLimit) && requestedLimit > 0
+      ? Math.min(requestedLimit, MAX_RESERVATION_RELEASE_LIMIT)
+      : DEFAULT_RESERVATION_RELEASE_LIMIT;
+
+    const hasUserScope = options?.userId !== undefined && options?.userId !== null;
+    const res = hasUserScope
+      ? await db.prepare(
+        `UPDATE quota_reservations
+         SET status = 'EXPIRED'
+         WHERE id IN (
+           SELECT id FROM quota_reservations
+           WHERE user_id = ? AND status = 'PENDING' AND expires_at <= ?
+           ORDER BY expires_at ASC, id ASC
+           LIMIT ?
+         )`
+      ).bind(options.userId, nowUtc, limit).run()
+      : await db.prepare(
+        `UPDATE quota_reservations
+         SET status = 'EXPIRED'
+         WHERE id IN (
+           SELECT id FROM quota_reservations
+           WHERE status = 'PENDING' AND expires_at <= ?
+           ORDER BY expires_at ASC, id ASC
+           LIMIT ?
+         )`
+      ).bind(nowUtc, limit).run();
+
     return res.meta?.changes ?? 0;
   } catch (err) {
-    console.warn('Failed to release expired reservations:', err.message);
+    console.warn('Failed to release expired reservations:', err?.message || err);
     return 0;
   }
 }
@@ -185,10 +228,14 @@ export async function getRemainingQuota(db, userId, env = null, options = {}) {
 
 /**
  * Gate quota and acquire an atomic reservation with unique token, status, and 3-minute expiration.
- * Implements atomic SQL insertion to guarantee strict quota caps under concurrent requests
- * and safe idempotency deduplication when an idempotencyKey is supplied.
+ * Maps genuine quota exhaustion to HTTP 429, duplicate idempotency keys to HTTP 409,
+ * and database/storage failures to HTTP 503 (`QUOTA_DB_ERROR`).
  */
 export async function assertQuotaAvailable(db, userId, actionType, env = null, options = {}) {
+  if (!db) {
+    throw createQuotaDbError();
+  }
+
   const freeLimits = getFreeLimits(env);
   const { nowMs, nowUtc } = resolveNowContext(options);
   const expiresAtUtc = toSqliteUtc(new Date(nowMs + 3 * 60 * 1000));
@@ -196,11 +243,27 @@ export async function assertQuotaAvailable(db, userId, actionType, env = null, o
     ? options.idempotencyKey.trim()
     : null;
 
-  // 1. Release any expired reservations across database first
-  await releaseExpiredReservations(db, { now: nowUtc });
+  // 1. Bounded per-user cleanup of expired pending reservations (no global table scan)
+  await releaseExpiredReservations(db, {
+    now: nowUtc,
+    userId,
+    limit: DEFAULT_RESERVATION_RELEASE_LIMIT
+  });
 
   // 2. Check if user has active PRO subscription (unlimited)
-  const sub = await getUserSubscription(db, userId, { ...options, now: nowUtc });
+  let sub;
+  try {
+    sub = await getUserSubscription(db, userId, { ...options, now: nowUtc });
+  } catch (err) {
+    console.error('Failed to check subscription during quota assertion:', err?.message || err);
+    const isSubDbErr = err?.code === 'SUBSCRIPTION_DB_ERROR';
+    throw createQuotaDbError(
+      isSubDbErr ? err.message : QUOTA_DB_ERROR_MESSAGE,
+      isSubDbErr ? 'SUBSCRIPTION_DB_ERROR' : 'QUOTA_DB_ERROR',
+      err
+    );
+  }
+
   if (sub.isActive) {
     const quota = await getRemainingQuota(db, userId, env, { ...options, now: nowUtc });
     return {
@@ -222,9 +285,15 @@ export async function assertQuotaAvailable(db, userId, actionType, env = null, o
 
   // Pre-check idempotency key if supplied so committed/in-flight retries reject immediately without consuming quota
   if (idempotencyKey) {
-    const existing = await db.prepare(
-      `SELECT status FROM quota_reservations WHERE reservation_token = ? AND user_id = ?`
-    ).bind(reservationToken, userId).first();
+    let existing;
+    try {
+      existing = await db.prepare(
+        `SELECT status FROM quota_reservations WHERE reservation_token = ? AND user_id = ?`
+      ).bind(reservationToken, userId).first();
+    } catch (err) {
+      console.error('Failed to query idempotent quota reservation:', err?.message || err);
+      throw createQuotaDbError(QUOTA_DB_ERROR_MESSAGE, 'QUOTA_DB_ERROR', err);
+    }
 
     if (existing && (existing.status === 'PENDING' || existing.status === 'COMMITTED')) {
       const dupErr = new Error('این درخواست قبلاً ثبت شده یا در حال پردازش است.');
@@ -237,30 +306,43 @@ export async function assertQuotaAvailable(db, userId, actionType, env = null, o
 
     // If a prior attempt with the same key failed/expired, atomically re-open it only if quota remains
     if (existing && (existing.status === 'CANCELLED' || existing.status === 'EXPIRED')) {
-      const reopenRes = await db.prepare(
-        `UPDATE quota_reservations
-         SET status = 'PENDING', created_at = ?, expires_at = ?
-         WHERE reservation_token = ?
-           AND user_id = ?
-           AND status IN ('CANCELLED', 'EXPIRED')
-           AND (
-             (SELECT COUNT(*) FROM usage_events WHERE user_id = ? AND (event_type = ? OR (? = 'image_analysis' AND event_type = 'image')) AND created_at > datetime(?, '-24 hours'))
-             +
-             (SELECT COUNT(*) FROM quota_reservations WHERE user_id = ? AND action_type = ? AND status = 'PENDING' AND expires_at > ?)
-           ) < ?`
-      ).bind(
-        nowUtc, expiresAtUtc,
-        reservationToken, userId,
-        userId, actionType, actionType, nowUtc,
-        userId, actionType, nowUtc,
-        limit
-      ).run();
+      let reopenChanges = 0;
+      try {
+        const reopenRes = await db.prepare(
+          `UPDATE quota_reservations
+           SET status = 'PENDING', created_at = ?, expires_at = ?
+           WHERE reservation_token = ?
+             AND user_id = ?
+             AND status IN ('CANCELLED', 'EXPIRED')
+             AND (
+               (SELECT COUNT(*) FROM usage_events WHERE user_id = ? AND (event_type = ? OR (? = 'image_analysis' AND event_type = 'image')) AND created_at > datetime(?, '-24 hours'))
+               +
+               (SELECT COUNT(*) FROM quota_reservations WHERE user_id = ? AND action_type = ? AND status = 'PENDING' AND expires_at > ?)
+             ) < ?`
+        ).bind(
+          nowUtc, expiresAtUtc,
+          reservationToken, userId,
+          userId, actionType, actionType, nowUtc,
+          userId, actionType, nowUtc,
+          limit
+        ).run();
+        reopenChanges = reopenRes.meta?.changes ?? reopenRes.changes ?? 0;
+      } catch (err) {
+        console.error('Failed to reopen idempotent quota reservation:', err?.message || err);
+        throw createQuotaDbError(QUOTA_DB_ERROR_MESSAGE, 'QUOTA_DB_ERROR', err);
+      }
 
-      const reopenChanges = reopenRes.meta?.changes ?? reopenRes.changes ?? 0;
       if (reopenChanges === 0) {
-        const afterCheck = await db.prepare(
-          `SELECT status FROM quota_reservations WHERE reservation_token = ? AND user_id = ?`
-        ).bind(reservationToken, userId).first();
+        let afterCheck;
+        try {
+          afterCheck = await db.prepare(
+            `SELECT status FROM quota_reservations WHERE reservation_token = ? AND user_id = ?`
+          ).bind(reservationToken, userId).first();
+        } catch (err) {
+          console.error('Failed to re-check idempotent quota reservation:', err?.message || err);
+          throw createQuotaDbError(QUOTA_DB_ERROR_MESSAGE, 'QUOTA_DB_ERROR', err);
+        }
+
         if (afterCheck && (afterCheck.status === 'PENDING' || afterCheck.status === 'COMMITTED')) {
           const dupErr = new Error('این درخواست قبلاً ثبت شده یا در حال پردازش است.');
           dupErr.statusCode = 409;
@@ -323,11 +405,8 @@ export async function assertQuotaAvailable(db, userId, actionType, env = null, o
       dupErr.quota = await getRemainingQuota(db, userId, env, { ...options, now: nowUtc });
       throw dupErr;
     }
-    console.warn('Failed to insert atomic quota reservation:', err.message);
-    const error = new Error(QUOTA_EXHAUSTED_MESSAGE);
-    error.statusCode = 429;
-    error.code = 'QUOTA_EXHAUSTED';
-    throw error;
+    console.error('Failed to insert atomic quota reservation:', err?.message || err);
+    throw createQuotaDbError(QUOTA_DB_ERROR_MESSAGE, 'QUOTA_DB_ERROR', err);
   }
 
   const quota = await getRemainingQuota(db, userId, env, { ...options, now: nowUtc });
@@ -340,9 +419,25 @@ export async function assertQuotaAvailable(db, userId, actionType, env = null, o
 }
 
 /**
- * Finalize usage reservation upon successful execution of AI service.
- * Guarded by `status = 'PENDING'` so duplicate commits never double-insert usage_events.
+ * Atomically finalize a pending usage reservation using `db.batch()`.
+ * - Eliminates cross-statement `changes()` coupling: all three statements evaluate the
+ *   authoritative reservation state (`reservation_token = ? AND user_id = ? AND status = 'PENDING'`)
+ *   inside the same serialized SQLite/D1 transaction.
+ * - Executes `usage_events` INSERT and `user_usage` UPSERT before transitioning the reservation.
+ * - Transitions `quota_reservations.status` to `'COMMITTED'` ONLY if both dependent records exist
+ *   at `nowUtc`; otherwise assigns `'__ABORT_PARTIAL_COMMIT__'`, triggering the existing SQLite
+ *   `CHECK (status IN (...))` constraint to abort and roll back the entire `db.batch()` inside
+ *   the database engine (never relying solely on post-commit JS checks).
+ * - Duplicate, cancelled, expired, missing, or mismatched reservations match 0 rows in all 3
+ *   statements without triggering the `CHECK` violation (idempotent no-op).
+ * - Throws HTTP 503 (`QUOTA_COMMIT_FAILED`) on any DB or invariant failure.
  */
+const ACTION_TYPE_TO_COLUMN = Object.freeze({
+  chat: 'chat_count',
+  image_analysis: 'image_analysis_count',
+  image_generation: 'image_generation_count'
+});
+
 export async function commitUsageEvent(db, userId, reservationToken, actionType, isUnlimited = false, env = null, options = {}) {
   const { nowUtc, usageDateUtc } = resolveNowContext(options);
 
@@ -350,41 +445,109 @@ export async function commitUsageEvent(db, userId, reservationToken, actionType,
     return await getRemainingQuota(db, userId, env, { ...options, now: nowUtc });
   }
 
-  try {
-    // 1. Mark reservation as COMMITTED strictly from PENDING
-    if (reservationToken) {
-      const res = await db.prepare(
-        `UPDATE quota_reservations
-         SET status = 'COMMITTED'
-         WHERE (reservation_token = ? OR id = ?) AND user_id = ? AND status = 'PENDING'`
-      ).bind(reservationToken, reservationToken, userId).run();
+  if (!db) {
+    throw createQuotaDbError(QUOTA_COMMIT_FAILED_MESSAGE, 'QUOTA_COMMIT_FAILED');
+  }
 
-      const changes = res.meta?.changes ?? res.changes ?? 0;
-      if (changes === 0) {
-        // Already committed, cancelled, or expired -> do not double-charge
+  const column = ACTION_TYPE_TO_COLUMN[actionType];
+  if (!column) {
+    const err = new Error('Invalid quota action type');
+    err.statusCode = 400;
+    err.code = 'INVALID_ACTION_TYPE';
+    throw err;
+  }
+
+  try {
+    if (reservationToken) {
+      const tokenStr = String(reservationToken);
+      const batchResults = await db.batch([
+        db.prepare(
+          `INSERT INTO usage_events (user_id, event_type, created_at)
+           SELECT ?, ?, ?
+           WHERE EXISTS (
+             SELECT 1 FROM quota_reservations
+             WHERE reservation_token = ? AND user_id = ? AND status = 'PENDING'
+           )`
+        ).bind(userId, actionType, nowUtc, tokenStr, userId),
+        db.prepare(
+          `INSERT INTO user_usage (user_id, ${column}, last_reset_date, updated_at)
+           SELECT ?, 1, ?, ?
+           WHERE EXISTS (
+             SELECT 1 FROM quota_reservations
+             WHERE reservation_token = ? AND user_id = ? AND status = 'PENDING'
+           )
+           ON CONFLICT(user_id) DO UPDATE SET
+             ${column} = COALESCE(${column}, 0) + 1,
+             updated_at = excluded.updated_at`
+        ).bind(userId, usageDateUtc, nowUtc, tokenStr, userId),
+        db.prepare(
+          `UPDATE quota_reservations
+           SET status = CASE
+             WHEN EXISTS (
+               SELECT 1 FROM usage_events
+               WHERE user_id = ? AND event_type = ? AND created_at = ?
+             ) AND EXISTS (
+               SELECT 1 FROM user_usage
+               WHERE user_id = ? AND COALESCE(${column}, 0) >= 1 AND updated_at = ?
+             ) THEN 'COMMITTED'
+             ELSE '__ABORT_PARTIAL_COMMIT__'
+           END
+           WHERE reservation_token = ? AND user_id = ? AND status = 'PENDING'`
+        ).bind(userId, actionType, nowUtc, userId, nowUtc, tokenStr, userId)
+      ]);
+
+      if (!Array.isArray(batchResults) || batchResults.length !== 3) {
+        throw new Error('Unexpected batch result length during quota commit');
+      }
+
+      const eventChanges = batchResults[0]?.meta?.changes ?? batchResults[0]?.changes ?? 0;
+      const summaryChanges = batchResults[1]?.meta?.changes ?? batchResults[1]?.changes ?? 0;
+      const resvChanges = batchResults[2]?.meta?.changes ?? batchResults[2]?.changes ?? 0;
+
+      if (resvChanges === 0) {
+        if (eventChanges !== 0 || summaryChanges !== 0) {
+          throw new Error(
+            `Partial quota commit detected without reservation transition (event=${eventChanges}, summary=${summaryChanges}, resv=${resvChanges})`
+          );
+        }
+        // Already committed, cancelled, expired, or missing -> idempotent no-op (do not double-charge)
         return await getRemainingQuota(db, userId, env, { ...options, now: nowUtc });
       }
+
+      if (resvChanges !== 1 || eventChanges !== 1 || summaryChanges !== 1) {
+        throw new Error(
+          `Partial quota commit detected (event=${eventChanges}, summary=${summaryChanges}, resv=${resvChanges})`
+        );
+      }
+    } else {
+      const batchResults = await db.batch([
+        db.prepare(
+          `INSERT INTO usage_events (user_id, event_type, created_at) VALUES (?, ?, ?)`
+        ).bind(userId, actionType, nowUtc),
+        db.prepare(
+          `INSERT INTO user_usage (user_id, ${column}, last_reset_date, updated_at)
+           VALUES (?, 1, ?, ?)
+           ON CONFLICT(user_id) DO UPDATE SET
+             ${column} = COALESCE(${column}, 0) + 1,
+             updated_at = excluded.updated_at`
+        ).bind(userId, usageDateUtc, nowUtc)
+      ]);
+
+      if (!Array.isArray(batchResults) || batchResults.length !== 2) {
+        throw new Error('Unexpected batch result length during direct quota commit');
+      }
+
+      const eventChanges = batchResults[0]?.meta?.changes ?? batchResults[0]?.changes ?? 0;
+      const summaryChanges = batchResults[1]?.meta?.changes ?? batchResults[1]?.changes ?? 0;
+      if (eventChanges !== 1 || summaryChanges !== 1) {
+        throw new Error(
+          `Partial direct quota commit detected (event=${eventChanges}, summary=${summaryChanges})`
+        );
+      }
     }
-
-    // 2. Insert committed usage event in usage_events (UTC)
-    await db.prepare(
-      `INSERT INTO usage_events (user_id, event_type, created_at) VALUES (?, ?, ?)`
-    ).bind(userId, actionType, nowUtc).run();
-
-    // 3. Update summary table
-    const column = actionType === 'chat' ? 'chat_count'
-      : actionType === 'image_analysis' ? 'image_analysis_count'
-      : 'image_generation_count';
-
-    await db.prepare(
-      `INSERT INTO user_usage (user_id, ${column}, last_reset_date, updated_at)
-       VALUES (?, 1, ?, ?)
-       ON CONFLICT(user_id) DO UPDATE SET
-         ${column} = ${column} + 1,
-         updated_at = excluded.updated_at`
-    ).bind(userId, usageDateUtc, nowUtc).run();
   } catch (err) {
-    console.error('Failed to commit usage event:', err);
+    console.error('Failed to commit usage event atomically:', err?.message || err);
+    throw createQuotaDbError(QUOTA_COMMIT_FAILED_MESSAGE, 'QUOTA_COMMIT_FAILED', err);
   }
 
   return await getRemainingQuota(db, userId, env, { ...options, now: nowUtc });
@@ -395,15 +558,14 @@ export async function commitUsageEvent(db, userId, reservationToken, actionType,
  * Guarded by `status = 'PENDING'` so committed reservations cannot be rolled back.
  */
 export async function cancelUsageReservation(db, userId, reservationToken) {
-  if (!reservationToken) return;
+  if (!db || !reservationToken) return;
   try {
     await db.prepare(
       `UPDATE quota_reservations
        SET status = 'CANCELLED'
-       WHERE (reservation_token = ? OR id = ?) AND user_id = ? AND status = 'PENDING'`
-    ).bind(reservationToken, reservationToken, userId).run();
+       WHERE reservation_token = ? AND user_id = ? AND status = 'PENDING'`
+    ).bind(String(reservationToken), userId).run();
   } catch (err) {
-    console.error('Failed to cancel usage reservation:', err);
+    console.error('Failed to cancel usage reservation:', err?.message || err);
   }
 }
-

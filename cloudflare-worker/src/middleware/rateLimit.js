@@ -1,15 +1,40 @@
 /**
  * Distributed Rate Limiting Middleware for Cloudflare Worker & D1
  *
- * Implements an atomic sliding-window rate limiter directly in D1:
- * - Coordinated and consistent across all Cloudflare Worker edge instances globally
- * - Prevents race conditions and multiple instance bypasses
- * - Handles both authenticated users and public IP-based endpoints (register, login)
+ * Implements an atomic fixed-window rate limiter directly in D1:
+ * - Coordinated and consistent across Cloudflare Worker edge instances
+ * - Supports explicit fail-closed policy (`{ failClosed: true }`) for sensitive auth routes
+ *   so storage outages return HTTP 503 instead of pretending the check passed
+ * - Keeps an explicit documented fail-open policy for non-auth authenticated routes
  */
 
-export async function checkRateLimit(db, key, limit = 30, windowMs = 60000) {
+function createRateLimitUnavailableError() {
+  const err = new Error('سرویس محدودسازی درخواست‌ها موقتاً در دسترس نیست. لطفاً کمی بعد تلاش کنید.');
+  err.statusCode = 503;
+  err.code = 'RATE_LIMIT_UNAVAILABLE';
+  return err;
+}
+
+/**
+ * Check and increment a rate-limit bucket.
+ *
+ * @param {object} db - D1 binding
+ * @param {string} key - Privacy-preserving rate limit key
+ * @param {number} limit - Max requests per window
+ * @param {number} windowMs - Window size in milliseconds
+ * @param {object} [options]
+ * @param {boolean} [options.failClosed=false] - When true, throws 503 RATE_LIMIT_UNAVAILABLE on missing DB or storage failure
+ * @returns {Promise<boolean>} true if allowed, false if rate-limit exceeded
+ */
+export async function checkRateLimit(db, key, limit = 30, windowMs = 60000, options = {}) {
+  const failClosed = Boolean(options?.failClosed);
+
   if (!db) {
-    console.warn('Database binding missing for rate limiter; failing open.');
+    if (failClosed) {
+      console.error('Database binding missing for fail-closed rate limiter.');
+      throw createRateLimitUnavailableError();
+    }
+    console.warn('Database binding missing for non-auth rate limiter; failing open per explicit policy.');
     return true;
   }
 
@@ -26,11 +51,24 @@ export async function checkRateLimit(db, key, limit = 30, windowMs = 60000) {
        RETURNING request_count`
     ).bind(key, windowStart).first();
 
-    const count = result?.request_count ?? 1;
-    return count <= limit;
+    if (!result || typeof result.request_count !== 'number' || !Number.isFinite(result.request_count)) {
+      if (failClosed) {
+        console.error('Rate limiter returned invalid counter for key:', key);
+        throw createRateLimitUnavailableError();
+      }
+      return true;
+    }
+
+    return result.request_count <= limit;
   } catch (err) {
-    console.error('Rate limiting database error:', err.message);
-    // Fail-open to avoid taking down legitimate users if a database transient error occurs
+    if (err?.code === 'RATE_LIMIT_UNAVAILABLE') {
+      throw err;
+    }
+    console.error('Rate limiting database error:', err?.message || err);
+    if (failClosed) {
+      throw createRateLimitUnavailableError();
+    }
+    // Explicit policy for non-auth routes only: avoid cascading outage on transient D1 errors
     return true;
   }
 }
@@ -43,4 +81,3 @@ export async function checkRateLimit(db, key, limit = 30, windowMs = 60000) {
 export function getClientIp(request) {
   return request.headers.get('CF-Connecting-IP') || '127.0.0.1';
 }
-

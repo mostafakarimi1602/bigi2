@@ -1,8 +1,16 @@
 /**
  * Auth Service for Cloudflare Worker
- * Uses native Web Crypto API for secure PBKDF2 password hashing and HS256 JWT tokens.
- * Audited for Phase 3: timing-safe comparison, strict PBKDF2 enforcement, and token validation.
+ * Uses native Web Crypto API for secure PBKDF2 password hashing, SHA-256 token hashing,
+ * and strict HS256 JWT generation/verification.
  */
+
+export const DEFAULT_SESSION_TTL_SECONDS = 30 * 24 * 3600;
+const BASE64URL_REGEX = /^[A-Za-z0-9_-]+$/;
+const HEX_32_REGEX = /^[0-9a-f]{32}$/i;
+const HEX_64_REGEX = /^[0-9a-f]{64}$/i;
+
+// Cached per-isolate dummy PBKDF2 hash used to equalize work for unknown/deleted emails.
+let cachedDummyPasswordHash = null;
 
 // Helper: Base64Url encode/decode
 function base64UrlEncode(str) {
@@ -18,6 +26,9 @@ function base64UrlEncode(str) {
 }
 
 function base64UrlDecode(str) {
+  if (typeof str !== 'string' || !str || !BASE64URL_REGEX.test(str)) {
+    throw new Error('Invalid base64url segment');
+  }
   let base64 = str.replace(/-/g, '+').replace(/_/g, '/');
   while (base64.length % 4) {
     base64 += '=';
@@ -30,16 +41,41 @@ function base64UrlDecode(str) {
   return bytes;
 }
 
+function isPlainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
 /**
- * Constant-time string comparison to prevent timing attacks
+ * Compute lowercase 64-char SHA-256 hex digest of a string.
+ */
+export async function sha256Hex(value) {
+  const bytes = new TextEncoder().encode(String(value ?? ''));
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+/**
+ * Hash a bearer session token for storage/lookup in `sessions.token_hash`.
+ */
+export async function hashToken(token) {
+  return sha256Hex(token);
+}
+
+/**
+ * Constant-time string comparison to reduce timing side channels.
  */
 export function timingSafeEqual(a, b) {
-  if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) {
+  if (typeof a !== 'string' || typeof b !== 'string') {
     return false;
   }
-  let mismatch = 0;
-  for (let i = 0; i < a.length; i++) {
-    mismatch |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  const maxLen = Math.max(a.length, b.length);
+  let mismatch = a.length ^ b.length;
+  for (let i = 0; i < maxLen; i++) {
+    const codeA = i < a.length ? a.charCodeAt(i) : 0;
+    const codeB = i < b.length ? b.charCodeAt(i) : 0;
+    mismatch |= codeA ^ codeB;
   }
   return mismatch === 0;
 }
@@ -81,15 +117,19 @@ export async function verifyPassword(password, storedHash) {
     return false;
   }
 
-  // Handle PBKDF2 format
+  // Handle PBKDF2 format strictly
   if (storedHash.startsWith('pbkdf2:')) {
     const parts = storedHash.split(':');
     if (parts.length !== 3) return false;
     const saltHex = parts[1];
-    const targetHashHex = parts[2];
+    const targetHashHex = parts[2].toLowerCase();
 
-    const match = saltHex.match(/.{1,2}/g);
-    if (!match) return false;
+    if (!HEX_32_REGEX.test(saltHex) || !HEX_64_REGEX.test(targetHashHex)) {
+      return false;
+    }
+
+    const match = saltHex.match(/.{2}/g);
+    if (!match || match.length !== 16) return false;
 
     const salt = new Uint8Array(match.map(byte => parseInt(byte, 16)));
     const enc = new TextEncoder();
@@ -114,6 +154,22 @@ export async function verifyPassword(password, storedHash) {
     return timingSafeEqual(computedHashHex, targetHashHex);
   }
 
+  return false;
+}
+
+/**
+ * Perform a dummy PBKDF2 verification using the existing password-hashing path
+ * so unknown or soft-deleted emails do not bypass password-hashing cost.
+ */
+export async function verifyDummyPassword(password) {
+  if (!cachedDummyPasswordHash) {
+    const randomSeed = typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : Array.from(crypto.getRandomValues(new Uint8Array(16))).map((b) => b.toString(16).padStart(2, '0')).join('');
+    cachedDummyPasswordHash = await hashPassword(randomSeed);
+  }
+  const safeInput = typeof password === 'string' && password.length > 0 ? password : 'dummy';
+  await verifyPassword(safeInput, cachedDummyPasswordHash);
   return false;
 }
 
@@ -156,11 +212,29 @@ export function requireValidSecret(secret, secretName = 'SECRET') {
   return secret.trim();
 }
 
+function generateJti() {
+  if (typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  return Array.from(bytes).map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
 /**
- * Generate a signed JWT token using HMAC-SHA256
+ * Generate a signed JWT token using HMAC-SHA256 with a cryptographically random unique `jti`.
  */
-export async function generateToken(payload, secret, expiresInSeconds = 30 * 24 * 3600) {
+export async function generateToken(payload, secret, expiresInSeconds = DEFAULT_SESSION_TTL_SECONDS, options = {}) {
   const rawSecret = requireValidSecret(secret, 'JWT_SECRET');
+  if (!isPlainObject(payload)) {
+    throw new Error('JWT payload must be a plain object');
+  }
+  if (!Number.isSafeInteger(payload.id) || payload.id <= 0) {
+    throw new Error('JWT payload.id must be a positive safe integer');
+  }
+  if (typeof expiresInSeconds !== 'number' || !Number.isInteger(expiresInSeconds) || expiresInSeconds <= 0) {
+    throw new Error('JWT expiresInSeconds must be a positive integer');
+  }
+
   const enc = new TextEncoder();
   const secretKey = await crypto.subtle.importKey(
     'raw',
@@ -171,9 +245,13 @@ export async function generateToken(payload, secret, expiresInSeconds = 30 * 24 
   );
 
   const header = { alg: 'HS256', typ: 'JWT' };
-  const now = Math.floor(Date.now() / 1000);
+  const rawNowMs = typeof options?.nowMs === 'number' && Number.isFinite(options.nowMs) && options.nowMs > 0
+    ? options.nowMs
+    : Date.now();
+  const now = Math.floor(rawNowMs / 1000);
   const fullPayload = {
     ...payload,
+    jti: generateJti(),
     iat: now,
     exp: now + expiresInSeconds
   };
@@ -189,7 +267,12 @@ export async function generateToken(payload, secret, expiresInSeconds = 30 * 24 
 }
 
 /**
- * Verify and decode a JWT token using HMAC-SHA256
+ * Verify and decode a JWT token using strict HMAC-SHA256 validation.
+ * - Requires header.alg === 'HS256' (and header.typ === 'JWT' if present)
+ * - Requires valid 32-byte HMAC-SHA256 signature
+ * - Requires finite integer `exp` strictly in the future (`exp > now`)
+ * - Rejects future `nbf` if present
+ * - Requires positive safe integer `id`
  */
 export async function verifyToken(token, secret) {
   const rawSecret = requireValidSecret(secret, 'JWT_SECRET');
@@ -198,9 +281,21 @@ export async function verifyToken(token, secret) {
   if (parts.length !== 3) return null;
 
   const [encodedHeader, encodedPayload, encodedSignature] = parts;
+  if (!encodedHeader || !encodedPayload || !encodedSignature) return null;
   const dataToSign = `${encodedHeader}.${encodedPayload}`;
 
   try {
+    // 1. Strict header validation BEFORE accepting signature algorithm
+    const headerJson = new TextDecoder().decode(base64UrlDecode(encodedHeader));
+    const header = JSON.parse(headerJson);
+    if (!isPlainObject(header)) return null;
+    if (header.alg !== 'HS256') return null;
+    if (header.typ !== undefined && header.typ !== 'JWT') return null;
+
+    // 2. HMAC-SHA256 signature verification (exact 32-byte digest)
+    const signatureBytes = base64UrlDecode(encodedSignature);
+    if (signatureBytes.byteLength !== 32) return null;
+
     const enc = new TextEncoder();
     const secretKey = await crypto.subtle.importKey(
       'raw',
@@ -210,22 +305,45 @@ export async function verifyToken(token, secret) {
       ['verify']
     );
 
-    const signatureBytes = base64UrlDecode(encodedSignature);
     const isValid = await crypto.subtle.verify('HMAC', secretKey, signatureBytes, enc.encode(dataToSign));
-
     if (!isValid) return null;
 
+    // 3. Strict payload claims validation
     const payloadJson = new TextDecoder().decode(base64UrlDecode(encodedPayload));
     const payload = JSON.parse(payloadJson);
+    if (!isPlainObject(payload)) return null;
 
-    // Check expiration
     const now = Math.floor(Date.now() / 1000);
-    if (payload.exp && payload.exp < now) {
+
+    // Mandatory numeric integer exp strictly in the future
+    if (
+      typeof payload.exp !== 'number' ||
+      !Number.isFinite(payload.exp) ||
+      !Number.isInteger(payload.exp) ||
+      payload.exp <= now
+    ) {
+      return null;
+    }
+
+    if (payload.nbf !== undefined) {
+      if (typeof payload.nbf !== 'number' || !Number.isFinite(payload.nbf) || payload.nbf > now) {
+        return null;
+      }
+    }
+
+    if (payload.iat !== undefined) {
+      if (typeof payload.iat !== 'number' || !Number.isFinite(payload.iat) || !Number.isInteger(payload.iat)) {
+        return null;
+      }
+    }
+
+    // Mandatory positive safe integer user ID
+    if (typeof payload.id !== 'number' || !Number.isSafeInteger(payload.id) || payload.id <= 0) {
       return null;
     }
 
     return payload;
-  } catch (err) {
+  } catch {
     return null;
   }
 }

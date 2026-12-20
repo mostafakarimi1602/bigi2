@@ -6,7 +6,23 @@ import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 
 import worker from '../src/index.js';
-import { generateToken } from '../src/services/auth.js';
+import { generateToken, hashToken, DEFAULT_SESSION_TTL_SECONDS } from '../src/services/auth.js';
+
+async function issueSessionToken(sqlite, payload, secret) {
+  const token = await generateToken(payload, secret, DEFAULT_SESSION_TTL_SECONDS);
+  const tokenHash = await hashToken(token);
+  const nowMs = Date.now();
+  sqlite.prepare(
+    `INSERT INTO sessions (user_id, token_hash, created_at, expires_at, revoked_at)
+     VALUES (?, ?, ?, ?, NULL)`
+  ).run(
+    payload.id,
+    tokenHash,
+    toSqliteUtc(new Date(nowMs)),
+    toSqliteUtc(new Date(nowMs + DEFAULT_SESSION_TTL_SECONDS * 1000))
+  );
+  return token;
+}
 import { getRemainingQuota } from '../src/services/quota.js';
 import { toSqliteUtc } from '../src/services/subscription.js';
 import { getCampaignDetails } from '../src/services/campaign.js';
@@ -197,8 +213,8 @@ describe('BIGI GPT Phase B5D — Render-to-Cloudflare Parity & Regression Suite'
 
     insertUser(sqlite, 1, 'کاربر اول', 'user1@example.com');
     insertUser(sqlite, 2, 'کاربر دوم', 'user2@example.com');
-    user1Token = await generateToken({ id: 1, email: 'user1@example.com', name: 'کاربر اول' }, env.JWT_SECRET);
-    user2Token = await generateToken({ id: 2, email: 'user2@example.com', name: 'کاربر دوم' }, env.JWT_SECRET);
+    user1Token = await issueSessionToken(sqlite, { id: 1, email: 'user1@example.com', name: 'کاربر اول' }, env.JWT_SECRET);
+    user2Token = await issueSessionToken(sqlite, { id: 2, email: 'user2@example.com', name: 'کاربر دوم' }, env.JWT_SECRET);
   });
 
   afterEach(() => {

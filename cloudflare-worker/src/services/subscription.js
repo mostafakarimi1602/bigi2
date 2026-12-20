@@ -18,6 +18,16 @@ export const PRODUCT_PLAN_TYPES = Object.freeze({
   BUY_YEARS: 'YEARLY'
 });
 
+export const SUBSCRIPTION_DB_ERROR_MESSAGE = 'سرویس بررسی اشتراک موقتاً با خطا مواجه شد. لطفاً لحظاتی دیگر تلاش کنید.';
+
+function createSubscriptionDbError(cause = null) {
+  const err = new Error(SUBSCRIPTION_DB_ERROR_MESSAGE);
+  err.statusCode = 503;
+  err.code = 'SUBSCRIPTION_DB_ERROR';
+  if (cause) err.cause = cause;
+  return err;
+}
+
 /**
  * Format a Date or valid timestamp into SQLite UTC text: 'YYYY-MM-DD HH:MM:SS'.
  */
@@ -49,6 +59,27 @@ export function parseSqliteUtcMs(value) {
     Number(m[5]),
     Number(m[6])
   );
+}
+
+/**
+ * Convert a Date, SQLite UTC ('YYYY-MM-DD HH:MM:SS'), or ISO-8601 UTC string into
+ * an unambiguous UTC ISO-8601 string ('YYYY-MM-DDTHH:MM:SS.000Z').
+ * Never interprets SQLite UTC timestamps as local time.
+ */
+export function toIsoUtc(input) {
+  if (input === null || input === undefined) return null;
+  if (input instanceof Date) {
+    return Number.isNaN(input.getTime()) ? null : input.toISOString();
+  }
+  if (typeof input === 'number') {
+    const d = new Date(input);
+    return Number.isNaN(d.getTime()) ? null : d.toISOString();
+  }
+  const ms = parseSqliteUtcMs(input);
+  if (ms !== null) {
+    return new Date(ms).toISOString();
+  }
+  return null;
 }
 
 /**
@@ -104,7 +135,11 @@ export async function getAuthoritativeProEntitlement(db, userId, options = {}) {
     remainingSubscriptions: []
   };
 
-  if (!db || userId === undefined || userId === null) {
+  if (!db) {
+    throw createSubscriptionDbError();
+  }
+
+  if (userId === undefined || userId === null) {
     return emptyState;
   }
 
@@ -185,8 +220,8 @@ export async function getAuthoritativeProEntitlement(db, userId, options = {}) {
       remainingSubscriptions
     };
   } catch (err) {
-    console.error('Error computing authoritative Pro entitlement:', err.message);
-    return emptyState;
+    console.error('Error computing authoritative Pro entitlement:', err?.message || err);
+    throw createSubscriptionDbError(err);
   }
 }
 

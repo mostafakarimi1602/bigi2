@@ -23,6 +23,14 @@ const INITIAL_SCHEMA_SQL = fs.readFileSync(
   path.join(WORKER_ROOT, 'migrations', '0001_initial_schema.sql'),
   'utf8'
 );
+const STAGING_SCHEMA_SQL = fs.readFileSync(
+  path.join(WORKER_ROOT, 'migrations', '0002_d1_staging_schema.sql'),
+  'utf8'
+);
+const LEDGER_SCHEMA_SQL = fs.readFileSync(
+  path.join(WORKER_ROOT, 'migrations', '0003_subscription_ledger_alignment.sql'),
+  'utf8'
+);
 
 /**
  * Minimal Cloudflare D1 adapter backed by Node 22 built-in node:sqlite (DatabaseSync).
@@ -70,6 +78,10 @@ function createSqliteD1(sqlite) {
 function createTestDatabase() {
   const sqlite = new DatabaseSync(':memory:');
   sqlite.exec(INITIAL_SCHEMA_SQL);
+  sqlite.exec(STAGING_SCHEMA_SQL);
+  sqlite.exec('BEGIN;');
+  sqlite.exec(LEDGER_SCHEMA_SQL);
+  sqlite.exec('COMMIT;');
   return { sqlite, db: createSqliteD1(sqlite) };
 }
 

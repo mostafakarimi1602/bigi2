@@ -42,9 +42,9 @@ export function getCampaignDetails(env = {}, options = {}) {
 
   let endsAtUtc = null;
   if (isActive) {
-    const daysToFridayEnd = isFriday
-      ? 1
-      : ((5 - tehranDay + 1) > 0 ? (5 - tehranDay + 1) : 1);
+    // Days until the end of the current/upcoming Friday in Tehran (00:00 Saturday Tehran).
+    // Sun=6, Mon=5, Tue=4, Wed=3, Thu=2, Fri=1, Sat=7
+    const daysToFridayEnd = ((5 - tehranDay + 7) % 7) + 1;
     const endsAtTehran = new Date(tehranDate.getTime());
     endsAtTehran.setUTCDate(endsAtTehran.getUTCDate() + daysToFridayEnd);
     endsAtTehran.setUTCHours(0, 0, 0, 0);

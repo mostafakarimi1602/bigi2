@@ -6,7 +6,23 @@ import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 
 import worker from '../src/index.js';
-import { generateToken } from '../src/services/auth.js';
+import { generateToken, hashToken, DEFAULT_SESSION_TTL_SECONDS } from '../src/services/auth.js';
+
+async function issueSessionToken(sqlite, payload, secret) {
+  const token = await generateToken(payload, secret, DEFAULT_SESSION_TTL_SECONDS);
+  const tokenHash = await hashToken(token);
+  const nowMs = Date.now();
+  sqlite.prepare(
+    `INSERT INTO sessions (user_id, token_hash, created_at, expires_at, revoked_at)
+     VALUES (?, ?, ?, ?, NULL)`
+  ).run(
+    payload.id,
+    tokenHash,
+    toSqliteUtc(new Date(nowMs)),
+    toSqliteUtc(new Date(nowMs + DEFAULT_SESSION_TTL_SECONDS * 1000))
+  );
+  return token;
+}
 import { toSqliteUtc } from '../src/services/subscription.js';
 import {
   QUOTA_EXHAUSTED_MESSAGE,
@@ -180,8 +196,8 @@ describe('BIGI GPT Phase B4 — Quotas, Conversation Retention, Image Retention 
 
     insertUser(sqlite, 1, 'کاربر رایگان', 'free1@example.com');
     insertUser(sqlite, 2, 'کاربر دوم', 'free2@example.com');
-    user1Token = await generateToken({ id: 1, email: 'free1@example.com', name: 'کاربر رایگان' }, env.JWT_SECRET);
-    user2Token = await generateToken({ id: 2, email: 'free2@example.com', name: 'کاربر دوم' }, env.JWT_SECRET);
+    user1Token = await issueSessionToken(sqlite, { id: 1, email: 'free1@example.com', name: 'کاربر رایگان' }, env.JWT_SECRET);
+    user2Token = await issueSessionToken(sqlite, { id: 2, email: 'free2@example.com', name: 'کاربر دوم' }, env.JWT_SECRET);
   });
 
   afterEach(() => {
@@ -566,8 +582,10 @@ describe('BIGI GPT Phase B4 — Quotas, Conversation Retention, Image Retention 
     const expired48hUtc = toSqliteUtc(new Date(nowMs - 49 * 3600 * 1000));
     const activeUsageUtc = toSqliteUtc(new Date(nowMs - 2 * 3600 * 1000));
 
-    // Protected records: sessions, settings, payments, subscriptions, purchase_idempotency_keys
-    sqlite.prepare(`INSERT INTO sessions (user_id, token_hash, expires_at) VALUES (1, 'sess_hash_1', ?)`).run(expired7dUtc);
+    // Protected records: active/recent sessions, settings, payments, subscriptions, purchase_idempotency_keys
+    // Also seed one old expired session (>7d grace) to verify bounded cleanup removes stale sessions only
+    sqlite.prepare(`INSERT INTO sessions (user_id, token_hash, expires_at) VALUES (1, 'sess_hash_expired_old', ?)`).run(expired7dUtc);
+    sqlite.prepare(`INSERT INTO sessions (user_id, token_hash, expires_at) VALUES (1, 'sess_hash_recent', ?)`).run(activeConvUtc);
     sqlite.prepare(`INSERT INTO settings (user_id, account_settings) VALUES (1, '{"lang":"fa"}')`).run();
     sqlite.prepare(
       `INSERT INTO payments (id, user_id, original_user_id, product_id, purchase_token_hash, status)
@@ -660,7 +678,9 @@ describe('BIGI GPT Phase B4 — Quotas, Conversation Retention, Image Retention 
     assert.equal(sqlite.prepare(`SELECT COUNT(*) AS c FROM images`).get().c, 1);
     assert.equal(sqlite.prepare(`SELECT COUNT(*) AS c FROM usage_events`).get().c, 2);
     assert.equal(sqlite.prepare(`SELECT COUNT(*) AS c FROM users`).get().c, 2);
-    assert.equal(sqlite.prepare(`SELECT COUNT(*) AS c FROM sessions`).get().c, 1);
+    // 2 active beforeEach sessions + 1 recent expired session within 7d grace window remain; 1 old expired (>7d) deleted
+    assert.equal(pass1.sessionsDeleted, 1);
+    assert.equal(sqlite.prepare(`SELECT COUNT(*) AS c FROM sessions`).get().c, 3);
     assert.equal(sqlite.prepare(`SELECT COUNT(*) AS c FROM settings`).get().c, 1);
     assert.equal(sqlite.prepare(`SELECT COUNT(*) AS c FROM subscriptions`).get().c, 1);
     assert.equal(sqlite.prepare(`SELECT COUNT(*) AS c FROM payments`).get().c, 1);

@@ -24,6 +24,7 @@ export async function handleSubscriptionRoutes(request, env, url) {
       plan: quota.plan,
       isPro: quota.isUnlimited,
       isPremium: quota.isUnlimited,
+      isUnlimited: quota.isUnlimited,
       expireDate: quota.expireDate,
       activeSubscription: quota.activeSubscription,
       chainHead: quota.chainHead,
@@ -116,6 +117,7 @@ export async function handleSubscriptionRoutes(request, env, url) {
         restored: result.restored,
         isPro: quota.isUnlimited,
         isPremium: quota.isUnlimited,
+        isUnlimited: quota.isUnlimited,
         plan: quota.isUnlimited ? quota.plan : 'FREE',
         purchasedProductId: result.productId,
         expireDate: quota.isUnlimited ? quota.expireDate : null,
@@ -155,8 +157,7 @@ function jsonResponse(data, status = 200) {
   return new Response(JSON.stringify(data), {
     status,
     headers: {
-      'Content-Type': 'application/json',
-      'Access-Control-Allow-Origin': '*'
+      'Content-Type': 'application/json'
     }
   });
 }

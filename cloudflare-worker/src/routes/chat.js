@@ -12,7 +12,7 @@ import { callGroqChat, analyzeImageWithGroq, parsePositiveInt } from '../service
 import { detectUserIntent } from '../services/intentDetection.js';
 import { generateImagePrompt } from '../services/imagePrompt.js';
 import { generateImageWithWorkersAI } from '../services/cloudflareAI.js';
-import { toSqliteUtc } from '../services/subscription.js';
+import { toSqliteUtc, toIsoUtc } from '../services/subscription.js';
 import { parseConversationId, resolveConversationForPost } from './conversations.js';
 
 const DEFAULT_MAX_CHAT_MESSAGE_LENGTH = 4000;
@@ -419,7 +419,7 @@ export async function handleChatRoutes(request, env, url) {
       image_generation_remaining: updatedQuota.imageGenerationRemaining,
       imageRemaining: updatedQuota.imageRemaining,
       image_remaining: updatedQuota.imageRemaining,
-      created_at: new Date().toISOString()
+      created_at: toIsoUtc(commitNowUtc)
     });
   }
 
@@ -430,8 +430,7 @@ function jsonResponse(data, status = 200) {
   return new Response(JSON.stringify(data), {
     status,
     headers: {
-      'Content-Type': 'application/json',
-      'Access-Control-Allow-Origin': '*'
+      'Content-Type': 'application/json'
     }
   });
 }

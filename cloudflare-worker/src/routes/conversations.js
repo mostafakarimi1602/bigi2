@@ -9,7 +9,7 @@
  */
 
 import { authenticateToken } from '../middleware/auth.js';
-import { toSqliteUtc, parseSqliteUtcMs } from '../services/subscription.js';
+import { toSqliteUtc, parseSqliteUtcMs, toIsoUtc } from '../services/subscription.js';
 import { parsePositiveInt } from '../services/groq.js';
 
 export const CONVERSATION_EXPIRED_MESSAGE = 'گفتگوی مورد نظر یافت نشد یا به دلیل عدم فعالیت بیش از ۷ روز حذف شده است.';
@@ -147,9 +147,9 @@ export async function handleConversationsRoutes(request, env, url) {
       chat_id: c.id,
       conversation_id: c.id,
       title: c.title,
-      last_activity_at: c.last_activity_at,
-      created_at: c.created_at,
-      updated_at: c.updated_at
+      last_activity_at: toIsoUtc(c.last_activity_at) || c.last_activity_at,
+      created_at: toIsoUtc(c.created_at) || c.created_at,
+      updated_at: toIsoUtc(c.updated_at) || c.updated_at
     }));
 
     return jsonResponse({
@@ -177,13 +177,13 @@ export async function handleConversationsRoutes(request, env, url) {
     ).bind(userId, title, nowUtc, nowUtc, nowUtc, nowUtc).run();
 
     const convId = insertRes.meta?.last_row_id;
-    const nowIso = new Date().toISOString();
+    const nowIso = toIsoUtc(nowUtc);
     const convData = {
       id: convId,
       chat_id: convId,
       conversation_id: convId,
       title,
-      last_activity_at: nowUtc,
+      last_activity_at: nowIso,
       created_at: nowIso,
       updated_at: nowIso
     };
@@ -227,7 +227,7 @@ export async function handleConversationsRoutes(request, env, url) {
       role: m.sender,
       content: m.content,
       image_url: m.image_url,
-      created_at: m.created_at
+      created_at: toIsoUtc(m.created_at) || m.created_at
     }));
 
     return jsonResponse({
@@ -237,7 +237,7 @@ export async function handleConversationsRoutes(request, env, url) {
         chat_id: conv.id,
         conversation_id: conv.id,
         title: conv.title,
-        last_activity_at: conv.last_activity_at
+        last_activity_at: toIsoUtc(conv.last_activity_at) || conv.last_activity_at
       },
       messages: mappedMessages
     });
@@ -280,8 +280,7 @@ function jsonResponse(data, status = 200) {
   return new Response(JSON.stringify(data), {
     status,
     headers: {
-      'Content-Type': 'application/json',
-      'Access-Control-Allow-Origin': '*'
+      'Content-Type': 'application/json'
     }
   });
 }

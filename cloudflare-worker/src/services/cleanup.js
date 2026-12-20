@@ -6,15 +6,22 @@
  *    deleting dependent messages first in bounded D1-safe batches (<= 500 records/run).
  * 2. Images: Independent of conversations, temporary image records expire at exact 24 hours (`expires_at <= nowUtc`).
  *    R2 binary objects are deleted safely if bound, then D1 metadata rows are deleted in D1-safe chunks.
- * 3. Accounts, Sessions, Subscriptions, Payments, Purchase Idempotency Keys, Settings: Permanent (never deleted).
- * 4. Usage Events: Purged at 48 hours (`created_at <= nowUtc - 48 hours`) in bounded batches to protect active 24h windows.
- * 5. Rate Limits & Stale Reservations: Bounded batch cleanup without affecting active windows or committed idempotency tokens.
+ * 3. Accounts, Subscriptions, Payments, Settings: Permanent (never deleted).
+ * 4. Sessions: Active sessions are NEVER deleted. Only sessions revoked or expired for longer than
+ *    `SESSION_RETENTION_DAYS` (default 7 days grace window for audit/diagnostics) are purged in bounded batches.
+ * 5. Purchase Idempotency Keys: `IN_PROGRESS` rows and records within `IDEMPOTENCY_RETENTION_DAYS`
+ *    (default 7 days past `expires_at`) are preserved. Only expired terminal (`COMPLETED`/`FAILED`)
+ *    rows past that grace window are purged in bounded batches without touching `payments` or `subscriptions`.
+ * 6. Usage Events: Purged at 48 hours (`created_at <= nowUtc - 48 hours`) in bounded batches to protect active 24h windows.
+ * 7. Rate Limits & Stale Reservations: Bounded batch cleanup without affecting active windows or committed idempotency tokens.
  */
 
 import { toSqliteUtc, parseSqliteUtcMs } from './subscription.js';
 import { parsePositiveInt } from './groq.js';
 
 export const RATE_LIMIT_RETENTION_MS = 5 * 60 * 1000;
+export const DEFAULT_SESSION_RETENTION_DAYS = 7;
+export const DEFAULT_IDEMPOTENCY_RETENTION_DAYS = 7;
 export const CLEANUP_BATCH_LIMIT = 500;
 const D1_SAFE_CHUNK_SIZE = 40;
 
@@ -39,8 +46,13 @@ export async function runScheduledCleanup(env, options = {}) {
     : CLEANUP_BATCH_LIMIT;
 
   const conversationExpirationDays = parsePositiveInt(env?.CONVERSATION_EXPIRATION_DAYS, 7);
+  const sessionRetentionDays = parsePositiveInt(env?.SESSION_RETENTION_DAYS, DEFAULT_SESSION_RETENTION_DAYS);
+  const idempotencyRetentionDays = parsePositiveInt(env?.IDEMPOTENCY_RETENTION_DAYS, DEFAULT_IDEMPOTENCY_RETENTION_DAYS);
+
   const cutoff7dUtc = toSqliteUtc(new Date(nowMs - conversationExpirationDays * 24 * 60 * 60 * 1000));
   const cutoff48hUtc = toSqliteUtc(new Date(nowMs - 48 * 60 * 60 * 1000));
+  const cutoffSessionsUtc = toSqliteUtc(new Date(nowMs - sessionRetentionDays * 24 * 60 * 60 * 1000));
+  const cutoffIdempotencyUtc = toSqliteUtc(new Date(nowMs - idempotencyRetentionDays * 24 * 60 * 60 * 1000));
 
   const results = {
     conversationsDeleted: 0,
@@ -50,6 +62,8 @@ export async function runScheduledCleanup(env, options = {}) {
     expiredReservationsUpdated: 0,
     usageEventsPurged: 0,
     rateLimitsDeleted: 0,
+    sessionsDeleted: 0,
+    idempotencyKeysDeleted: 0,
     batchLimit,
     hasMore: false,
     timestamp: new Date(nowMs).toISOString(),
@@ -218,6 +232,51 @@ export async function runScheduledCleanup(env, options = {}) {
     }
   } catch (err) {
     results.errors.push(`Rate limits cleanup failed: ${err.message}`);
+  }
+
+  // 6. Bounded cleanup of revoked/expired sessions older than the retention grace window
+  // Active sessions (`revoked_at IS NULL AND expires_at > nowUtc`) are NEVER touched.
+  try {
+    const sessionResult = await env.DB.prepare(
+      `DELETE FROM sessions
+       WHERE id IN (
+         SELECT id FROM sessions
+         WHERE (revoked_at IS NOT NULL AND revoked_at <= ?)
+            OR expires_at <= ?
+         ORDER BY COALESCE(revoked_at, expires_at) ASC, id ASC
+         LIMIT ?
+       )`
+    ).bind(cutoffSessionsUtc, cutoffSessionsUtc, batchLimit).run();
+
+    results.sessionsDeleted = sessionResult.meta?.changes ?? 0;
+    if (results.sessionsDeleted === batchLimit) {
+      results.hasMore = true;
+    }
+  } catch (err) {
+    results.errors.push(`Sessions cleanup failed: ${err.message}`);
+  }
+
+  // 7. Bounded cleanup of expired terminal purchase_idempotency_keys past retention grace window
+  // Never deletes IN_PROGRESS keys, recent COMPLETED/FAILED keys, payments, or subscriptions.
+  try {
+    const idempResult = await env.DB.prepare(
+      `DELETE FROM purchase_idempotency_keys
+       WHERE id IN (
+         SELECT id FROM purchase_idempotency_keys
+         WHERE status IN ('COMPLETED', 'FAILED')
+           AND expires_at IS NOT NULL
+           AND expires_at <= ?
+         ORDER BY expires_at ASC, id ASC
+         LIMIT ?
+       )`
+    ).bind(cutoffIdempotencyUtc, batchLimit).run();
+
+    results.idempotencyKeysDeleted = idempResult.meta?.changes ?? 0;
+    if (results.idempotencyKeysDeleted === batchLimit) {
+      results.hasMore = true;
+    }
+  } catch (err) {
+    results.errors.push(`Purchase idempotency cleanup failed: ${err.message}`);
   }
 
   return results;

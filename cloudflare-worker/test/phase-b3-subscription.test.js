@@ -7,7 +7,23 @@ import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 
 import worker from '../src/index.js';
-import { generateToken } from '../src/services/auth.js';
+import { generateToken, hashToken, DEFAULT_SESSION_TTL_SECONDS } from '../src/services/auth.js';
+
+async function issueSessionToken(sqlite, payload, secret) {
+  const token = await generateToken(payload, secret, DEFAULT_SESSION_TTL_SECONDS);
+  const tokenHash = await hashToken(token);
+  const nowMs = Date.now();
+  sqlite.prepare(
+    `INSERT INTO sessions (user_id, token_hash, created_at, expires_at, revoked_at)
+     VALUES (?, ?, ?, ?, NULL)`
+  ).run(
+    payload.id,
+    tokenHash,
+    toSqliteUtc(new Date(nowMs)),
+    toSqliteUtc(new Date(nowMs + DEFAULT_SESSION_TTL_SECONDS * 1000))
+  );
+  return token;
+}
 import {
   PRODUCT_DURATIONS_DAYS,
   toSqliteUtc,
@@ -450,8 +466,8 @@ describe('Phase B3 Subscription, Myket Verification, Chaining & Pro Entitlement 
         }
       });
 
-      const jwt1 = await generateToken({ id: 1, name: 'Ali', email: 'ali@example.com' }, env.JWT_SECRET);
-      const jwt2 = await generateToken({ id: 2, name: 'Sara', email: 'sara@example.com' }, env.JWT_SECRET);
+      const jwt1 = await issueSessionToken(sqlite, { id: 1, name: 'Ali', email: 'ali@example.com' }, env.JWT_SECRET);
+      const jwt2 = await issueSessionToken(sqlite, { id: 2, name: 'Sara', email: 'sara@example.com' }, env.JWT_SECRET);
 
       const res1 = await sendRequest('/api/subscription/verify', {
         method: 'POST',
@@ -556,8 +572,8 @@ describe('Phase B3 Subscription, Myket Verification, Chaining & Pro Entitlement 
   it('11. Cross-user purchase-token replay is rejected with 409 without transferring ownership or leaking original user PII', async () => {
     mockMyketFetch({ status: 200, body: { purchaseState: 0, orderId: 'ord_user1_only' } });
 
-    const jwt1 = await generateToken({ id: 1, name: 'Ali', email: 'ali@example.com' }, env.JWT_SECRET);
-    const jwt2 = await generateToken({ id: 2, name: 'Sara', email: 'sara@example.com' }, env.JWT_SECRET);
+    const jwt1 = await issueSessionToken(sqlite, { id: 1, name: 'Ali', email: 'ali@example.com' }, env.JWT_SECRET);
+    const jwt2 = await issueSessionToken(sqlite, { id: 2, name: 'Sara', email: 'sara@example.com' }, env.JWT_SECRET);
 
     const res1 = await sendRequest('/api/subscription/verify', {
       method: 'POST',
@@ -624,8 +640,8 @@ describe('Phase B3 Subscription, Myket Verification, Chaining & Pro Entitlement 
 
   it('15. Conflicting Idempotency-Key reuse returns 409 while same-key retry restores and different users stay isolated', async () => {
     mockMyketFetch({ status: 200, orderIdPrefix: 'ord_idemp', body: { purchaseState: 0 } });
-    const jwt1 = await generateToken({ id: 1, name: 'Ali', email: 'ali@example.com' }, env.JWT_SECRET);
-    const jwt2 = await generateToken({ id: 2, name: 'Sara', email: 'sara@example.com' }, env.JWT_SECRET);
+    const jwt1 = await issueSessionToken(sqlite, { id: 1, name: 'Ali', email: 'ali@example.com' }, env.JWT_SECRET);
+    const jwt2 = await issueSessionToken(sqlite, { id: 2, name: 'Sara', email: 'sara@example.com' }, env.JWT_SECRET);
 
     // User 1 first request with key 'op-key-1'
     const ok1 = await sendRequest('/api/subscription/verify', {
@@ -947,8 +963,8 @@ describe('Phase B3 Subscription, Myket Verification, Chaining & Pro Entitlement 
 
   it('34 & 35 & 36. Account deletion preserves payments/subscriptions/idempotency audit records; cross-user & unauthenticated requests stay isolated', async () => {
     mockMyketFetch({ status: 200, body: { purchaseState: 0, orderId: 'ord_audit_1' } });
-    const jwt1 = await generateToken({ id: 1, name: 'Ali', email: 'ali@example.com' }, env.JWT_SECRET);
-    const jwt2 = await generateToken({ id: 2, name: 'Sara', email: 'sara@example.com' }, env.JWT_SECRET);
+    const jwt1 = await issueSessionToken(sqlite, { id: 1, name: 'Ali', email: 'ali@example.com' }, env.JWT_SECRET);
+    const jwt2 = await issueSessionToken(sqlite, { id: 2, name: 'Sara', email: 'sara@example.com' }, env.JWT_SECRET);
 
     // Unauthenticated endpoints fail closed
     const unauthStatus = await sendRequest('/api/subscription/status', { method: 'GET' }, env);
@@ -1000,7 +1016,7 @@ describe('Phase B3 Subscription, Myket Verification, Chaining & Pro Entitlement 
 
   it('38 & 39 & 40. Preserves Android status/verify response fields and never sets isPro=true for future-only verify outcomes', async () => {
     mockMyketFetch({ status: 200, orderIdPrefix: 'ord_api_compat', body: { purchaseState: 0 } });
-    const jwt1 = await generateToken({ id: 1, name: 'Ali', email: 'ali@example.com' }, env.JWT_SECRET);
+    const jwt1 = await issueSessionToken(sqlite, { id: 1, name: 'Ali', email: 'ali@example.com' }, env.JWT_SECRET);
 
     // Initial Free status
     const freeStatus = await sendRequest('/api/subscription/status', {

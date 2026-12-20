@@ -10,7 +10,7 @@ import { assertQuotaAvailable, commitUsageEvent, cancelUsageReservation } from '
 import { analyzeImageWithGroq, parsePositiveInt } from '../services/groq.js';
 import { generateImagePrompt } from '../services/imagePrompt.js';
 import { generateImageWithWorkersAI } from '../services/cloudflareAI.js';
-import { toSqliteUtc, parseSqliteUtcMs } from '../services/subscription.js';
+import { toSqliteUtc, parseSqliteUtcMs, toIsoUtc } from '../services/subscription.js';
 import { resolveConversationForPost } from './conversations.js';
 
 const ALLOWED_MIME_TYPES = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp'];
@@ -196,7 +196,7 @@ export async function handleImagesRoutes(request, env, url) {
       image_generation_remaining: updatedQuota.imageGenerationRemaining,
       imageRemaining: updatedQuota.imageRemaining,
       image_remaining: updatedQuota.imageRemaining,
-      created_at: new Date().toISOString()
+      created_at: toIsoUtc(commitNowUtc)
     });
   }
 
@@ -442,8 +442,7 @@ function jsonResponse(data, status = 200) {
   return new Response(JSON.stringify(data), {
     status,
     headers: {
-      'Content-Type': 'application/json',
-      'Access-Control-Allow-Origin': '*'
+      'Content-Type': 'application/json'
     }
   });
 }
