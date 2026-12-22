@@ -64,6 +64,7 @@ export async function runScheduledCleanup(env, options = {}) {
     rateLimitsDeleted: 0,
     sessionsDeleted: 0,
     idempotencyKeysDeleted: 0,
+    pendingRegistrationsDeleted: 0,
     batchLimit,
     hasMore: false,
     timestamp: new Date(nowMs).toISOString(),
@@ -277,6 +278,33 @@ export async function runScheduledCleanup(env, options = {}) {
     }
   } catch (err) {
     results.errors.push(`Purchase idempotency cleanup failed: ${err.message}`);
+  }
+
+  // 8. Bounded cleanup of expired abandoned PENDING registrations (never touches ACTIVE accounts
+  // or any account with sessions, payments, or subscriptions).
+  try {
+    const pendingResult = await env.DB.prepare(
+      `DELETE FROM users
+       WHERE id IN (
+         SELECT id FROM users
+         WHERE registration_state = 'PENDING'
+           AND deleted_at IS NULL
+           AND registration_expires_at IS NOT NULL
+           AND registration_expires_at <= ?
+           AND NOT EXISTS (SELECT 1 FROM sessions WHERE sessions.user_id = users.id)
+           AND NOT EXISTS (SELECT 1 FROM payments WHERE payments.original_user_id = users.id)
+           AND NOT EXISTS (SELECT 1 FROM subscriptions WHERE subscriptions.original_user_id = users.id)
+         ORDER BY registration_expires_at ASC, id ASC
+         LIMIT ?
+       )`
+    ).bind(nowUtc, batchLimit).run();
+
+    results.pendingRegistrationsDeleted = pendingResult.meta?.changes ?? 0;
+    if (results.pendingRegistrationsDeleted === batchLimit) {
+      results.hasMore = true;
+    }
+  } catch (err) {
+    results.errors.push(`Pending registration cleanup failed: ${err.message}`);
   }
 
   return results;

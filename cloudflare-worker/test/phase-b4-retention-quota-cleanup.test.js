@@ -46,6 +46,8 @@ const MIGRATIONS_DIR = path.join(WORKER_ROOT, 'migrations');
 const SQL_0001 = fs.readFileSync(path.join(MIGRATIONS_DIR, '0001_initial_schema.sql'), 'utf8');
 const SQL_0002 = fs.readFileSync(path.join(MIGRATIONS_DIR, '0002_d1_staging_schema.sql'), 'utf8');
 const SQL_0003 = fs.readFileSync(path.join(MIGRATIONS_DIR, '0003_subscription_ledger_alignment.sql'), 'utf8');
+const SQL_0004 = fs.readFileSync(path.join(MIGRATIONS_DIR, '0004_usage_event_reservation_identity.sql'), 'utf8');
+const SQL_0005 = fs.readFileSync(path.join(MIGRATIONS_DIR, '0005_user_registration_state.sql'), 'utf8');
 
 function createSqliteD1(sqlite) {
   function createPrepared(query) {
@@ -131,6 +133,12 @@ function createMigratedDatabase() {
   sqlite.exec(SQL_0002);
   sqlite.exec('BEGIN;');
   sqlite.exec(SQL_0003);
+  sqlite.exec('COMMIT;');
+  sqlite.exec('BEGIN;');
+  sqlite.exec(SQL_0004);
+  sqlite.exec('COMMIT;');
+  sqlite.exec('BEGIN;');
+  sqlite.exec(SQL_0005);
   sqlite.exec('COMMIT;');
   return { sqlite, db: createSqliteD1(sqlite) };
 }
@@ -339,10 +347,13 @@ describe('BIGI GPT Phase B4 — Quotas, Conversation Retention, Image Retention 
     ).get().c;
     assert.equal(cancelledCount, 1);
 
-    // Duplicate commitUsageEvent on same reservationToken must NOT double-insert usage_events
+    // Duplicate commitUsageEvent on same reservationToken must reject safely and NOT double-insert usage_events
     const resv = await assertQuotaAvailable(db, 1, 'chat', env);
     await commitUsageEvent(db, 1, resv.reservationId, 'chat', false, env);
-    await commitUsageEvent(db, 1, resv.reservationId, 'chat', false, env);
+    await assert.rejects(
+      () => commitUsageEvent(db, 1, resv.reservationId, 'chat', false, env),
+      (err) => err.statusCode === 503 && err.code === 'QUOTA_RESERVATION_ALREADY_COMMITTED'
+    );
     // Cancel after commit must NOT mutate status from COMMITTED
     await cancelUsageReservation(db, 1, resv.reservationId);
 

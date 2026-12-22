@@ -48,6 +48,8 @@ const MIGRATIONS_DIR = path.resolve(__dirname, '..', 'migrations');
 const SQL_0001 = fs.readFileSync(path.join(MIGRATIONS_DIR, '0001_initial_schema.sql'), 'utf8');
 const SQL_0002 = fs.readFileSync(path.join(MIGRATIONS_DIR, '0002_d1_staging_schema.sql'), 'utf8');
 const SQL_0003 = fs.readFileSync(path.join(MIGRATIONS_DIR, '0003_subscription_ledger_alignment.sql'), 'utf8');
+const SQL_0004 = fs.readFileSync(path.join(MIGRATIONS_DIR, '0004_usage_event_reservation_identity.sql'), 'utf8');
+const SQL_0005 = fs.readFileSync(path.join(MIGRATIONS_DIR, '0005_user_registration_state.sql'), 'utf8');
 
 /**
  * Cloudflare D1 adapter backed by Node 22 node:sqlite (DatabaseSync),
@@ -134,6 +136,12 @@ function createMigratedDatabase() {
   sqlite.exec(SQL_0002);
   sqlite.exec('BEGIN;');
   sqlite.exec(SQL_0003);
+  sqlite.exec('COMMIT;');
+  sqlite.exec('BEGIN;');
+  sqlite.exec(SQL_0004);
+  sqlite.exec('COMMIT;');
+  sqlite.exec('BEGIN;');
+  sqlite.exec(SQL_0005);
   sqlite.exec('COMMIT;');
   return { sqlite, db: createSqliteD1(sqlite) };
 }

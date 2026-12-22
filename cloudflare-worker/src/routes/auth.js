@@ -31,6 +31,7 @@ export const MAX_NAME_LENGTH = 100;
 export const MAX_EMAIL_LENGTH = 254;
 export const MIN_PASSWORD_LENGTH = 6;
 export const MAX_PASSWORD_LENGTH = 128;
+export const PENDING_REGISTRATION_TTL_MINUTES = 15;
 
 async function createPersistedSession(db, userId, token, ttlSeconds = DEFAULT_SESSION_TTL_SECONDS, nowMs = Date.now()) {
   const alignedSec = Math.floor(nowMs / 1000);
@@ -53,8 +54,59 @@ async function createPersistedSession(db, userId, token, ttlSeconds = DEFAULT_SE
 }
 
 /**
- * Compensating cleanup for a brand-new user created during register when initial session
- * persistence fails. Guarded so it can NEVER remove an account with any session or payment.
+ * Atomically persist the initial session and promote a PENDING user to ACTIVE inside one `db.batch()`.
+ * If session insertion fails or silently changes 0 rows, the `CASE` branch emits `'__ABORT_NO_SESSION__'`,
+ * violating the `CHECK (registration_state IN ('PENDING', 'ACTIVE'))` constraint and rolling back
+ * both statements inside SQLite/D1.
+ */
+async function activateRegistrationWithSession(db, userId, token, ttlSeconds = DEFAULT_SESSION_TTL_SECONDS, nowMs = Date.now()) {
+  const alignedSec = Math.floor(nowMs / 1000);
+  const alignedMs = alignedSec * 1000;
+  const tokenHash = await hashToken(token);
+  const createdAtUtc = toSqliteUtc(new Date(alignedMs));
+  const expiresAtUtc = toSqliteUtc(new Date(alignedMs + ttlSeconds * 1000));
+
+  const batchResults = await db.batch([
+    db.prepare(
+      `INSERT INTO sessions (user_id, token_hash, created_at, expires_at, revoked_at)
+       SELECT ?, ?, ?, ?, NULL
+       WHERE EXISTS (
+         SELECT 1 FROM users
+         WHERE id = ? AND deleted_at IS NULL AND registration_state = 'PENDING'
+       )`
+    ).bind(userId, tokenHash, createdAtUtc, expiresAtUtc, userId),
+    db.prepare(
+      `UPDATE users
+       SET registration_state = CASE
+             WHEN EXISTS (
+               SELECT 1 FROM sessions
+               WHERE user_id = ? AND token_hash = ? AND revoked_at IS NULL
+             ) THEN 'ACTIVE'
+             ELSE '__ABORT_NO_SESSION__'
+           END,
+           registration_expires_at = NULL,
+           updated_at = ?
+       WHERE id = ? AND deleted_at IS NULL AND registration_state = 'PENDING'`
+    ).bind(userId, tokenHash, createdAtUtc, userId)
+  ]);
+
+  if (!Array.isArray(batchResults) || batchResults.length !== 2) {
+    throw new Error('Unexpected batch result length during registration activation');
+  }
+
+  const sessionChanges = batchResults[0]?.meta?.changes ?? batchResults[0]?.changes ?? 0;
+  const userChanges = batchResults[1]?.meta?.changes ?? batchResults[1]?.changes ?? 0;
+
+  if (sessionChanges !== 1 || userChanges !== 1) {
+    throw new Error(`Registration activation incomplete (session=${sessionChanges}, user=${userChanges})`);
+  }
+
+  return { tokenHash, createdAtUtc, expiresAtUtc };
+}
+
+/**
+ * Compensating cleanup for a brand-new PENDING user created during register when activation fails.
+ * Guarded so it can NEVER remove an ACTIVE account or any account with sessions, payments, or subscriptions.
  */
 async function rollbackOrphanRegisteredUser(db, userId) {
   if (!db || !userId) return;
@@ -62,12 +114,14 @@ async function rollbackOrphanRegisteredUser(db, userId) {
     await db.prepare(
       `DELETE FROM users
        WHERE id = ?
+         AND registration_state = 'PENDING'
          AND deleted_at IS NULL
          AND NOT EXISTS (SELECT 1 FROM sessions WHERE user_id = ?)
-         AND NOT EXISTS (SELECT 1 FROM payments WHERE original_user_id = ?)`
-    ).bind(userId, userId, userId).run();
+         AND NOT EXISTS (SELECT 1 FROM payments WHERE original_user_id = ?)
+         AND NOT EXISTS (SELECT 1 FROM subscriptions WHERE original_user_id = ?)`
+    ).bind(userId, userId, userId, userId).run();
   } catch (cleanupErr) {
-    console.error('Failed to roll back partially registered user:', cleanupErr?.message || cleanupErr);
+    console.error('Failed to roll back PENDING registration user:', cleanupErr?.message || cleanupErr);
   }
 }
 
@@ -179,15 +233,18 @@ export async function handleAuthRoutes(request, env, url) {
 
     // Hash password securely (PBKDF2-SHA256, 100,000 iterations, 16-byte random salt)
     const passwordHash = await hashPassword(password);
-    const nowUtc = toSqliteUtc(new Date());
+    const issuedAtMs = Math.floor(Date.now() / 1000) * 1000;
+    const nowUtc = toSqliteUtc(new Date(issuedAtMs));
+    const pendingExpiresAtUtc = toSqliteUtc(new Date(issuedAtMs + PENDING_REGISTRATION_TTL_MINUTES * 60 * 1000));
 
-    // Insert user into D1
+    // Step 1: Insert user in non-authenticatable PENDING state.
+    // An unauthenticated caller can never claim an existing PENDING row using email alone (returns 409).
     let insertRes;
     try {
       insertRes = await env.DB.prepare(
-        `INSERT INTO users (name, email, password_hash, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?)`
-      ).bind(name, email, passwordHash, nowUtc, nowUtc).run();
+        `INSERT INTO users (name, email, password_hash, registration_state, registration_expires_at, created_at, updated_at)
+         VALUES (?, ?, ?, 'PENDING', ?, ?, ?)`
+      ).bind(name, email, passwordHash, pendingExpiresAtUtc, nowUtc, nowUtc).run();
     } catch (err) {
       if (String(err?.message || '').toLowerCase().includes('unique')) {
         return jsonResponse({ success: false, error: 'کاربری با این ایمیل قبلاً ثبت‌نام کرده است.' }, 409);
@@ -197,7 +254,9 @@ export async function handleAuthRoutes(request, env, url) {
 
     const userId = insertRes.meta?.last_row_id;
     const newUser = await env.DB.prepare(
-      'SELECT id, name, email, created_at FROM users WHERE id = ? AND deleted_at IS NULL'
+      `SELECT id, name, email, created_at
+       FROM users
+       WHERE id = ? AND deleted_at IS NULL AND registration_state = 'PENDING'`
     ).bind(userId).first();
 
     if (!newUser) {
@@ -209,17 +268,17 @@ export async function handleAuthRoutes(request, env, url) {
       }, 503);
     }
 
-    const issuedAtMs = Math.floor(Date.now() / 1000) * 1000;
     const token = await generateToken({
       id: newUser.id,
       email: newUser.email,
       name: newUser.name
     }, env.JWT_SECRET, DEFAULT_SESSION_TTL_SECONDS, { nowMs: issuedAtMs });
 
+    // Step 2: Atomically persist session token_hash and promote user from PENDING -> ACTIVE.
     try {
-      await createPersistedSession(env.DB, newUser.id, token, DEFAULT_SESSION_TTL_SECONDS, issuedAtMs);
+      await activateRegistrationWithSession(env.DB, newUser.id, token, DEFAULT_SESSION_TTL_SECONDS, issuedAtMs);
     } catch (err) {
-      console.error('Failed to persist session on register:', err?.message || err);
+      console.error('Failed to activate registration session atomically:', err?.message || err);
       await rollbackOrphanRegisteredUser(env.DB, newUser.id);
       return jsonResponse({
         success: false,
@@ -311,11 +370,15 @@ export async function handleAuthRoutes(request, env, url) {
     if (emailLimitRes) return emailLimitRes;
 
     const user = await env.DB.prepare(
-      'SELECT id, name, email, password_hash, created_at, deleted_at FROM users WHERE email = ?'
+      'SELECT id, name, email, password_hash, created_at, deleted_at, registration_state FROM users WHERE email = ?'
     ).bind(email).first();
 
-    // Equalize password-hash verification work for unknown or soft-deleted accounts
-    if (!user || (user.deleted_at !== null && user.deleted_at !== undefined)) {
+    // Equalize password-hash verification work for unknown, soft-deleted, or PENDING accounts
+    if (
+      !user ||
+      (user.deleted_at !== null && user.deleted_at !== undefined) ||
+      user.registration_state !== 'ACTIVE'
+    ) {
       await verifyDummyPassword(password);
       return jsonResponse({ success: false, error: 'ایمیل یا رمز عبور اشتباه است.' }, 401);
     }
@@ -362,7 +425,9 @@ export async function handleAuthRoutes(request, env, url) {
     if (!auth.authenticated) return auth.response;
 
     const user = await env.DB.prepare(
-      'SELECT id, name, email, created_at FROM users WHERE id = ? AND deleted_at IS NULL'
+      `SELECT id, name, email, created_at
+       FROM users
+       WHERE id = ? AND deleted_at IS NULL AND registration_state = 'ACTIVE'`
     ).bind(auth.user.id).first();
 
     if (!user) {

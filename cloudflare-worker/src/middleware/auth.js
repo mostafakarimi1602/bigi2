@@ -61,7 +61,8 @@ export async function authenticateToken(request, env) {
          u.id AS u_id,
          u.email,
          u.name,
-         u.deleted_at
+         u.deleted_at,
+         u.registration_state
        FROM sessions AS s
        INNER JOIN users AS u ON u.id = s.user_id
        WHERE s.token_hash = ?
@@ -91,6 +92,10 @@ export async function authenticateToken(request, env) {
 
   if (sessionRow.deleted_at !== null && sessionRow.deleted_at !== undefined) {
     return authError('حساب کاربری غیرفعال یا حذف شده است.', 401);
+  }
+
+  if (sessionRow.registration_state !== 'ACTIVE') {
+    return authError('فرآیند ثبت‌نام حساب کاربری تکمیل نشده است.', 401);
   }
 
   return {

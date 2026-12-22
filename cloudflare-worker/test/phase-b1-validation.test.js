@@ -31,46 +31,88 @@ const LEDGER_SCHEMA_SQL = fs.readFileSync(
   path.join(WORKER_ROOT, 'migrations', '0003_subscription_ledger_alignment.sql'),
   'utf8'
 );
+const RESERVATION_IDENTITY_SQL = fs.readFileSync(
+  path.join(WORKER_ROOT, 'migrations', '0004_usage_event_reservation_identity.sql'),
+  'utf8'
+);
+const REGISTRATION_STATE_SQL = fs.readFileSync(
+  path.join(WORKER_ROOT, 'migrations', '0005_user_registration_state.sql'),
+  'utf8'
+);
 
 /**
  * Minimal Cloudflare D1 adapter backed by Node 22 built-in node:sqlite (DatabaseSync).
  */
 function createSqliteD1(sqlite) {
+  function createPrepared(query) {
+    let params = [];
+    const stmt = sqlite.prepare(query);
+    const runner = {
+      _stmt: stmt,
+      _getParams() {
+        return params;
+      },
+      bind(...args) {
+        params = args.map((v) => (v === undefined ? null : v));
+        return runner;
+      },
+      async first(colName) {
+        const row = stmt.get(...params);
+        if (!row) return null;
+        if (colName) return row[colName] ?? null;
+        return row;
+      },
+      async all() {
+        const rows = stmt.all(...params);
+        return {
+          success: true,
+          results: rows,
+          meta: {}
+        };
+      },
+      async run() {
+        const info = stmt.run(...params);
+        return {
+          success: true,
+          meta: {
+            changes: Number(info.changes ?? 0),
+            last_row_id: Number(info.lastInsertRowid ?? 0)
+          }
+        };
+      }
+    };
+    return runner;
+  }
+
   return {
     prepare(query) {
-      let params = [];
-      const stmt = sqlite.prepare(query);
-      const runner = {
-        bind(...args) {
-          params = args.map((v) => (v === undefined ? null : v));
-          return runner;
-        },
-        async first(colName) {
-          const row = stmt.get(...params);
-          if (!row) return null;
-          if (colName) return row[colName] ?? null;
-          return row;
-        },
-        async all() {
-          const rows = stmt.all(...params);
-          return {
+      return createPrepared(query);
+    },
+    async batch(statements) {
+      sqlite.exec('BEGIN;');
+      try {
+        const results = [];
+        for (const s of statements) {
+          const info = s._stmt.run(...s._getParams());
+          results.push({
             success: true,
-            results: rows,
-            meta: {}
-          };
-        },
-        async run() {
-          const info = stmt.run(...params);
-          return {
-            success: true,
+            results: [],
             meta: {
               changes: Number(info.changes ?? 0),
               last_row_id: Number(info.lastInsertRowid ?? 0)
             }
-          };
+          });
         }
-      };
-      return runner;
+        sqlite.exec('COMMIT;');
+        return results;
+      } catch (err) {
+        try {
+          sqlite.exec('ROLLBACK;');
+        } catch {
+          // ignore
+        }
+        throw err;
+      }
     }
   };
 }
@@ -81,6 +123,12 @@ function createTestDatabase() {
   sqlite.exec(STAGING_SCHEMA_SQL);
   sqlite.exec('BEGIN;');
   sqlite.exec(LEDGER_SCHEMA_SQL);
+  sqlite.exec('COMMIT;');
+  sqlite.exec('BEGIN;');
+  sqlite.exec(RESERVATION_IDENTITY_SQL);
+  sqlite.exec('COMMIT;');
+  sqlite.exec('BEGIN;');
+  sqlite.exec(REGISTRATION_STATE_SQL);
   sqlite.exec('COMMIT;');
   return { sqlite, db: createSqliteD1(sqlite) };
 }

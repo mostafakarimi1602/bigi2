@@ -17,6 +17,7 @@ import { getAuthoritativeProEntitlement, toSqliteUtc, parseSqliteUtcMs } from '.
 export const QUOTA_EXHAUSTED_MESSAGE = 'سهمیه شما تمام شده است لطفا به Pro ارتقا دهید.';
 export const QUOTA_DB_ERROR_MESSAGE = 'سرویس بررسی سهمیه موقتاً با خطا مواجه شد. لطفاً لحظاتی دیگر تلاش کنید.';
 export const QUOTA_COMMIT_FAILED_MESSAGE = 'ثبت مصرف سهمیه موقتاً با خطا مواجه شد. لطفاً دوباره تلاش کنید.';
+export const QUOTA_RESERVATION_NOT_COMMITTABLE_MESSAGE = 'رزرو سهمیه دیگر قابل نهایی‌سازی نیست. لطفاً دوباره تلاش کنید.';
 export const DEFAULT_RESERVATION_RELEASE_LIMIT = 25;
 export const MAX_RESERVATION_RELEASE_LIMIT = 500;
 
@@ -39,6 +40,41 @@ function createQuotaDbError(message = QUOTA_DB_ERROR_MESSAGE, code = 'QUOTA_DB_E
   err.code = code;
   if (cause) err.cause = cause;
   return err;
+}
+
+/**
+ * Build a safe, distinguishable error when a reserved commit affects zero rows
+ * (expired, cancelled, already committed, missing, or mismatched reservation).
+ * Never leaks reservation tokens, SQL errors, or internal DB details.
+ */
+async function createReservationNotCommittableError(db, userId, reservationToken, actionType) {
+  let code = 'QUOTA_RESERVATION_NOT_COMMITTABLE';
+  try {
+    if (db && typeof db.prepare === 'function') {
+      const row = await db.prepare(
+        `SELECT status, action_type
+         FROM quota_reservations
+         WHERE reservation_token = ? AND user_id = ?
+         LIMIT 1`
+      ).bind(String(reservationToken), userId).first();
+
+      if (!row) {
+        code = 'QUOTA_RESERVATION_NOT_FOUND';
+      } else if (row.action_type !== actionType) {
+        code = 'QUOTA_RESERVATION_MISMATCH';
+      } else if (row.status === 'EXPIRED') {
+        code = 'QUOTA_RESERVATION_EXPIRED';
+      } else if (row.status === 'CANCELLED') {
+        code = 'QUOTA_RESERVATION_CANCELLED';
+      } else if (row.status === 'COMMITTED') {
+        code = 'QUOTA_RESERVATION_ALREADY_COMMITTED';
+      }
+    }
+  } catch (lookupErr) {
+    console.warn('Failed to classify non-committable quota reservation:', lookupErr?.message || lookupErr);
+  }
+
+  return createQuotaDbError(QUOTA_RESERVATION_NOT_COMMITTABLE_MESSAGE, code);
 }
 
 function resolveNowContext(options = {}) {
@@ -419,27 +455,30 @@ export async function assertQuotaAvailable(db, userId, actionType, env = null, o
 }
 
 /**
- * Atomically finalize a pending usage reservation using `db.batch()`.
- * - Eliminates cross-statement `changes()` coupling: all three statements evaluate the
- *   authoritative reservation state (`reservation_token = ? AND user_id = ? AND status = 'PENDING'`)
- *   inside the same serialized SQLite/D1 transaction.
- * - Executes `usage_events` INSERT and `user_usage` UPSERT before transitioning the reservation.
- * - Transitions `quota_reservations.status` to `'COMMITTED'` ONLY if both dependent records exist
- *   at `nowUtc`; otherwise assigns `'__ABORT_PARTIAL_COMMIT__'`, triggering the existing SQLite
- *   `CHECK (status IN (...))` constraint to abort and roll back the entire `db.batch()` inside
- *   the database engine (never relying solely on post-commit JS checks).
- * - Duplicate, cancelled, expired, missing, or mismatched reservations match 0 rows in all 3
- *   statements without triggering the `CHECK` violation (idempotent no-op).
- * - Throws HTTP 503 (`QUOTA_COMMIT_FAILED`) on any DB or invariant failure.
+ * Atomically finalize a pending usage reservation using exact `reservation_token` identity
+ * (migration `0004_usage_event_reservation_identity.sql`).
+ * - Eliminates all timestamp-based correlation: two reservations created in the exact same
+ *   UTC second remain 100% distinguishable by `reservation_token`.
+ * - Statement 1 inserts into `usage_events` with the exact `reservation_token`, guarded by:
+ *   - `WHERE EXISTS (... status = 'PENDING' AND user_id = ? AND action_type = ?)`
+ *   - `trg_usage_events_reservation_check` (BEFORE INSERT trigger)
+ *   - `idx_usage_events_reservation_token_unique` (partial UNIQUE index)
+ *   - `trg_usage_events_sync_user_usage` (AFTER INSERT trigger updating `user_usage` atomically
+ *     inside the exact same SQLite statement — impossible to double-count or drift)
+ * - Statement 2 transitions `quota_reservations.status` to `'COMMITTED'` ONLY if the exact
+ *   matching `usage_events` row exists by `reservation_token`; otherwise both the `CHECK`
+ *   constraint (`'__ABORT_PARTIAL_COMMIT__'`) and `trg_quota_reservations_commit_guard` abort
+ *   and roll back the entire `db.batch()` inside the database engine.
+ * - Duplicate, cancelled, expired, missing, or wrong-user/action reservations match 0 rows
+ *   and throw a safe, distinguishable 503 error (`QUOTA_RESERVATION_*`) instead of returning
+ *   a success-shaped quota object.
+ * - Direct commits without a `reservationToken` insert `reservation_token = NULL` in a single
+ *   statement whose `AFTER INSERT` trigger atomically updates `user_usage`.
  */
-const ACTION_TYPE_TO_COLUMN = Object.freeze({
-  chat: 'chat_count',
-  image_analysis: 'image_analysis_count',
-  image_generation: 'image_generation_count'
-});
+const VALID_ACTION_TYPES = new Set(['chat', 'image_analysis', 'image_generation']);
 
 export async function commitUsageEvent(db, userId, reservationToken, actionType, isUnlimited = false, env = null, options = {}) {
-  const { nowUtc, usageDateUtc } = resolveNowContext(options);
+  const { nowUtc } = resolveNowContext(options);
 
   if (isUnlimited) {
     return await getRemainingQuota(db, userId, env, { ...options, now: nowUtc });
@@ -449,105 +488,88 @@ export async function commitUsageEvent(db, userId, reservationToken, actionType,
     throw createQuotaDbError(QUOTA_COMMIT_FAILED_MESSAGE, 'QUOTA_COMMIT_FAILED');
   }
 
-  const column = ACTION_TYPE_TO_COLUMN[actionType];
-  if (!column) {
+  if (!VALID_ACTION_TYPES.has(actionType)) {
     const err = new Error('Invalid quota action type');
     err.statusCode = 400;
     err.code = 'INVALID_ACTION_TYPE';
     throw err;
   }
 
+  let reservationNotCommitted = false;
+
   try {
     if (reservationToken) {
       const tokenStr = String(reservationToken);
       const batchResults = await db.batch([
         db.prepare(
-          `INSERT INTO usage_events (user_id, event_type, created_at)
-           SELECT ?, ?, ?
+          `INSERT INTO usage_events (user_id, event_type, created_at, reservation_token)
+           SELECT ?, ?, ?, ?
            WHERE EXISTS (
              SELECT 1 FROM quota_reservations
-             WHERE reservation_token = ? AND user_id = ? AND status = 'PENDING'
+             WHERE reservation_token = ?
+               AND user_id = ?
+               AND action_type = ?
+               AND status = 'PENDING'
            )`
-        ).bind(userId, actionType, nowUtc, tokenStr, userId),
-        db.prepare(
-          `INSERT INTO user_usage (user_id, ${column}, last_reset_date, updated_at)
-           SELECT ?, 1, ?, ?
-           WHERE EXISTS (
-             SELECT 1 FROM quota_reservations
-             WHERE reservation_token = ? AND user_id = ? AND status = 'PENDING'
-           )
-           ON CONFLICT(user_id) DO UPDATE SET
-             ${column} = COALESCE(${column}, 0) + 1,
-             updated_at = excluded.updated_at`
-        ).bind(userId, usageDateUtc, nowUtc, tokenStr, userId),
+        ).bind(userId, actionType, nowUtc, tokenStr, tokenStr, userId, actionType),
         db.prepare(
           `UPDATE quota_reservations
            SET status = CASE
              WHEN EXISTS (
                SELECT 1 FROM usage_events
-               WHERE user_id = ? AND event_type = ? AND created_at = ?
-             ) AND EXISTS (
-               SELECT 1 FROM user_usage
-               WHERE user_id = ? AND COALESCE(${column}, 0) >= 1 AND updated_at = ?
+               WHERE reservation_token = ?
+                 AND user_id = ?
+                 AND event_type = ?
              ) THEN 'COMMITTED'
              ELSE '__ABORT_PARTIAL_COMMIT__'
            END
-           WHERE reservation_token = ? AND user_id = ? AND status = 'PENDING'`
-        ).bind(userId, actionType, nowUtc, userId, nowUtc, tokenStr, userId)
+           WHERE reservation_token = ?
+             AND user_id = ?
+             AND action_type = ?
+             AND status = 'PENDING'`
+        ).bind(tokenStr, userId, actionType, tokenStr, userId, actionType)
       ]);
 
-      if (!Array.isArray(batchResults) || batchResults.length !== 3) {
+      if (!Array.isArray(batchResults) || batchResults.length !== 2) {
         throw new Error('Unexpected batch result length during quota commit');
       }
 
       const eventChanges = batchResults[0]?.meta?.changes ?? batchResults[0]?.changes ?? 0;
-      const summaryChanges = batchResults[1]?.meta?.changes ?? batchResults[1]?.changes ?? 0;
-      const resvChanges = batchResults[2]?.meta?.changes ?? batchResults[2]?.changes ?? 0;
+      const resvChanges = batchResults[1]?.meta?.changes ?? batchResults[1]?.changes ?? 0;
 
       if (resvChanges === 0) {
-        if (eventChanges !== 0 || summaryChanges !== 0) {
+        if (eventChanges !== 0) {
           throw new Error(
-            `Partial quota commit detected without reservation transition (event=${eventChanges}, summary=${summaryChanges}, resv=${resvChanges})`
+            `Partial quota commit detected without reservation transition (event=${eventChanges}, resv=${resvChanges})`
           );
         }
-        // Already committed, cancelled, expired, or missing -> idempotent no-op (do not double-charge)
-        return await getRemainingQuota(db, userId, env, { ...options, now: nowUtc });
-      }
-
-      if (resvChanges !== 1 || eventChanges !== 1 || summaryChanges !== 1) {
+        // Reservation is expired, cancelled, already committed, missing, or mismatched:
+        // NEVER return a success-shaped quota object.
+        reservationNotCommitted = true;
+      } else if (resvChanges !== 1 || eventChanges !== 1) {
         throw new Error(
-          `Partial quota commit detected (event=${eventChanges}, summary=${summaryChanges}, resv=${resvChanges})`
+          `Partial quota commit detected (event=${eventChanges}, resv=${resvChanges})`
         );
       }
     } else {
-      const batchResults = await db.batch([
-        db.prepare(
-          `INSERT INTO usage_events (user_id, event_type, created_at) VALUES (?, ?, ?)`
-        ).bind(userId, actionType, nowUtc),
-        db.prepare(
-          `INSERT INTO user_usage (user_id, ${column}, last_reset_date, updated_at)
-           VALUES (?, 1, ?, ?)
-           ON CONFLICT(user_id) DO UPDATE SET
-             ${column} = COALESCE(${column}, 0) + 1,
-             updated_at = excluded.updated_at`
-        ).bind(userId, usageDateUtc, nowUtc)
-      ]);
+      // Single atomic statement: `trg_usage_events_sync_user_usage` updates `user_usage` atomically.
+      const insertRes = await db.prepare(
+        `INSERT INTO usage_events (user_id, event_type, created_at, reservation_token)
+         VALUES (?, ?, ?, NULL)`
+      ).bind(userId, actionType, nowUtc).run();
 
-      if (!Array.isArray(batchResults) || batchResults.length !== 2) {
-        throw new Error('Unexpected batch result length during direct quota commit');
-      }
-
-      const eventChanges = batchResults[0]?.meta?.changes ?? batchResults[0]?.changes ?? 0;
-      const summaryChanges = batchResults[1]?.meta?.changes ?? batchResults[1]?.changes ?? 0;
-      if (eventChanges !== 1 || summaryChanges !== 1) {
-        throw new Error(
-          `Partial direct quota commit detected (event=${eventChanges}, summary=${summaryChanges})`
-        );
+      const eventChanges = insertRes?.meta?.changes ?? insertRes?.changes ?? 0;
+      if (eventChanges !== 1) {
+        throw new Error(`Direct quota commit affected ${eventChanges} rows (expected 1)`);
       }
     }
   } catch (err) {
     console.error('Failed to commit usage event atomically:', err?.message || err);
     throw createQuotaDbError(QUOTA_COMMIT_FAILED_MESSAGE, 'QUOTA_COMMIT_FAILED', err);
+  }
+
+  if (reservationNotCommitted) {
+    throw await createReservationNotCommittableError(db, userId, reservationToken, actionType);
   }
 
   return await getRemainingQuota(db, userId, env, { ...options, now: nowUtc });

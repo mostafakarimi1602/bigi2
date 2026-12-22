@@ -39,6 +39,8 @@ const MIGRATIONS_DIR = path.join(WORKER_ROOT, 'migrations');
 const SQL_0001 = fs.readFileSync(path.join(MIGRATIONS_DIR, '0001_initial_schema.sql'), 'utf8');
 const SQL_0002 = fs.readFileSync(path.join(MIGRATIONS_DIR, '0002_d1_staging_schema.sql'), 'utf8');
 const SQL_0003 = fs.readFileSync(path.join(MIGRATIONS_DIR, '0003_subscription_ledger_alignment.sql'), 'utf8');
+const SQL_0004 = fs.readFileSync(path.join(MIGRATIONS_DIR, '0004_usage_event_reservation_identity.sql'), 'utf8');
+const SQL_0005 = fs.readFileSync(path.join(MIGRATIONS_DIR, '0005_user_registration_state.sql'), 'utf8');
 
 function createSqliteD1(sqlite) {
   function createPrepared(query) {
@@ -120,6 +122,12 @@ function createMigratedDatabase() {
   sqlite.exec(SQL_0002);
   sqlite.exec('BEGIN;');
   sqlite.exec(SQL_0003);
+  sqlite.exec('COMMIT;');
+  sqlite.exec('BEGIN;');
+  sqlite.exec(SQL_0004);
+  sqlite.exec('COMMIT;');
+  sqlite.exec('BEGIN;');
+  sqlite.exec(SQL_0005);
   sqlite.exec('COMMIT;');
   return { sqlite, db: createSqliteD1(sqlite) };
 }
@@ -639,11 +647,14 @@ describe('BIGI GPT Phase 6B-1 — Worker Core Remediation Suite', () => {
     assert.equal(sqlite.prepare(`SELECT COUNT(*) AS c FROM usage_events WHERE user_id = 1`).get().c, 0);
     assert.equal(sqlite.prepare(`SELECT COUNT(*) AS c FROM user_usage WHERE user_id = 1`).get().c, 0);
 
-    // Now commit succeeds atomically; replay commits and post-commit cancel are no-ops
+    // Now commit succeeds atomically; replay commit rejects safely and post-commit cancel is a no-op
     const afterCommit = await commitUsageEvent(db, 1, resv.reservationId, 'chat', false, env);
     assert.equal(afterCommit.chatUsed, 1);
     assert.equal(afterCommit.chatRemaining, 99);
-    await commitUsageEvent(db, 1, resv.reservationId, 'chat', false, env);
+    await assert.rejects(
+      () => commitUsageEvent(db, 1, resv.reservationId, 'chat', false, env),
+      (err) => err.statusCode === 503 && err.code === 'QUOTA_RESERVATION_ALREADY_COMMITTED'
+    );
     await cancelUsageReservation(db, 1, resv.reservationId);
     assert.equal(sqlite.prepare(`SELECT COUNT(*) AS c FROM usage_events WHERE user_id = 1`).get().c, 1);
     assert.equal(sqlite.prepare(`SELECT chat_count FROM user_usage WHERE user_id = 1`).get().chat_count, 1);
@@ -803,80 +814,86 @@ describe('BIGI GPT Phase 6B-1 — Worker Core Remediation Suite', () => {
 
     const resv = await assertQuotaAvailable(db, 1, 'chat', env, { now: fixedNow });
 
-    // 1. Usage event insertion failure
+    // 1. Usage event insertion failure (stmt 0 throws)
     await assert.rejects(
       () => commitUsageEvent(makeHookedDb((i) => i === 0 ? new Error('EVENT_INSERT_FAIL') : null), 1, resv.reservationId, 'chat', false, env, { now: fixedNow }),
       (e) => e.statusCode === 503 && e.code === 'QUOTA_COMMIT_FAILED'
     );
     assertZeroState(resv.reservationId);
 
-    // 2. Quota summary update failure (must roll back usage_events too)
+    // 2. Reservation update failure (stmt 1 throws -> rolls back usage_events AND trigger-synced user_usage)
     await assert.rejects(
-      () => commitUsageEvent(makeHookedDb((i) => i === 1 ? new Error('SUMMARY_UPSERT_FAIL') : null), 1, resv.reservationId, 'chat', false, env, { now: fixedNow }),
+      () => commitUsageEvent(makeHookedDb((i) => i === 1 ? new Error('RESV_UPDATE_FAIL') : null), 1, resv.reservationId, 'chat', false, env, { now: fixedNow }),
       (e) => e.statusCode === 503 && e.code === 'QUOTA_COMMIT_FAILED'
     );
     assertZeroState(resv.reservationId);
 
-    // 3. Reservation update failure (must roll back usage_events and user_usage too)
-    await assert.rejects(
-      () => commitUsageEvent(makeHookedDb((i) => i === 2 ? new Error('RESV_UPDATE_FAIL') : null), 1, resv.reservationId, 'chat', false, env, { now: fixedNow }),
-      (e) => e.statusCode === 503 && e.code === 'QUOTA_COMMIT_FAILED'
-    );
-    assertZeroState(resv.reservationId);
-
-    // 4. Silent zero-row conditional update on statement 0 (usage_events) -> CHECK abort rolls back user_usage!
+    // 3. Silent zero-row conditional insert on statement 0 (usage_events) -> CHECK/trigger abort rolls back!
     await assert.rejects(
       () => commitUsageEvent(makeHookedDb((i) => i === 0 ? 'SKIP_SILENT' : null), 1, resv.reservationId, 'chat', false, env, { now: fixedNow }),
-      (e) => e.statusCode === 503 && e.code === 'QUOTA_COMMIT_FAILED' && String(e.cause?.message || '').includes('CHECK constraint')
+      (e) => e.statusCode === 503 && e.code === 'QUOTA_COMMIT_FAILED' && (
+        String(e.cause?.message || '').includes('CHECK constraint') ||
+        String(e.cause?.message || '').includes('MISSING_USAGE_EVENT_FOR_COMMIT')
+      )
     );
     assertZeroState(resv.reservationId);
 
-    // 5. Silent zero-row conditional update on statement 1 (user_usage) -> CHECK abort rolls back usage_events!
+    // 4. Missing, mismatched user_id, or mismatched action_type reservation -> explicit 503 rejection
     await assert.rejects(
-      () => commitUsageEvent(makeHookedDb((i) => i === 1 ? 'SKIP_SILENT' : null), 1, resv.reservationId, 'chat', false, env, { now: fixedNow }),
-      (e) => e.statusCode === 503 && e.code === 'QUOTA_COMMIT_FAILED' && String(e.cause?.message || '').includes('CHECK constraint')
+      () => commitUsageEvent(db, 1, 'non_existent_token', 'chat', false, env, { now: fixedNow }),
+      (e) => e.statusCode === 503 && e.code === 'QUOTA_RESERVATION_NOT_FOUND'
+    );
+    await assert.rejects(
+      () => commitUsageEvent(db, 2, resv.reservationId, 'chat', false, env, { now: fixedNow }),
+      (e) => e.statusCode === 503 && e.code === 'QUOTA_RESERVATION_NOT_FOUND'
+    );
+    await assert.rejects(
+      () => commitUsageEvent(db, 1, resv.reservationId, 'image_analysis', false, env, { now: fixedNow }),
+      (e) => e.statusCode === 503 && e.code === 'QUOTA_RESERVATION_MISMATCH'
     );
     assertZeroState(resv.reservationId);
 
-    // 6. Missing or mismatched user_id reservation produces zero changes (idempotent no-op)
-    await commitUsageEvent(db, 1, 'non_existent_token', 'chat', false, env, { now: fixedNow });
-    await commitUsageEvent(db, 2, resv.reservationId, 'chat', false, env, { now: fixedNow });
-    assertZeroState(resv.reservationId);
-
-    // 7. Invalid action type rejected safely
+    // 5. Invalid action type rejected safely
     await assert.rejects(
       () => commitUsageEvent(db, 1, resv.reservationId, 'invalid_action', false, env, { now: fixedNow }),
       (e) => e.statusCode === 400 && e.code === 'INVALID_ACTION_TYPE'
     );
 
-    // 8. Retry after failed commits succeeds cleanly + two concurrent attempts never double-charge
-    const [rA, rB] = await Promise.all([
+    // 6. Retry after failed commits succeeds cleanly + two concurrent attempts never double-charge (exactly one wins)
+    const settled = await Promise.allSettled([
       commitUsageEvent(db, 1, resv.reservationId, 'chat', false, env, { now: fixedNow }),
       commitUsageEvent(db, 1, resv.reservationId, 'chat', false, env, { now: fixedNow })
     ]);
-    assert.equal(rA.chatUsed, 1);
-    assert.equal(rB.chatUsed, 1);
+    const fulfilled = settled.filter((r) => r.status === 'fulfilled');
+    const rejected = settled.filter((r) => r.status === 'rejected');
+    assert.equal(fulfilled.length, 1);
+    assert.equal(rejected.length, 1);
+    assert.equal(fulfilled[0].value.chatUsed, 1);
+    assert.equal(rejected[0].reason.statusCode, 503);
+    assert.equal(rejected[0].reason.code, 'QUOTA_RESERVATION_ALREADY_COMMITTED');
     assert.equal(sqlite.prepare(`SELECT status FROM quota_reservations WHERE reservation_token = ?`).get(resv.reservationId).status, 'COMMITTED');
-    assert.equal(sqlite.prepare(`SELECT COUNT(*) AS c FROM usage_events WHERE user_id = 1`).get().c, 1);
+    assert.equal(sqlite.prepare(`SELECT COUNT(*) AS c FROM usage_events WHERE user_id = 1 AND reservation_token = ?`).get(resv.reservationId).c, 1);
     assert.equal(sqlite.prepare(`SELECT chat_count FROM user_usage WHERE user_id = 1`).get().chat_count, 1);
 
-    // 9. Duplicate commit after COMMITTED remains idempotent no-op
-    const rC = await commitUsageEvent(db, 1, resv.reservationId, 'chat', false, env, { now: fixedNow });
-    assert.equal(rC.chatUsed, 1);
+    // 7. Duplicate commit after COMMITTED rejects safely with 503 QUOTA_RESERVATION_ALREADY_COMMITTED
+    await assert.rejects(
+      () => commitUsageEvent(db, 1, resv.reservationId, 'chat', false, env, { now: fixedNow }),
+      (e) => e.statusCode === 503 && e.code === 'QUOTA_RESERVATION_ALREADY_COMMITTED'
+    );
     assert.equal(sqlite.prepare(`SELECT COUNT(*) AS c FROM usage_events WHERE user_id = 1`).get().c, 1);
 
-    // 10. Direct (no-token) commit detects partial anomaly as 503 QUOTA_COMMIT_FAILED
-    const partialDirectDb = {
-      prepare: db.prepare.bind(db),
-      async batch() {
-        return [
-          { success: true, meta: { changes: 1 } },
-          { success: true, meta: { changes: 0 } }
-        ];
+    // 8. Direct (no-token) commit detects zero-row anomaly as 503 QUOTA_COMMIT_FAILED
+    const zeroDirectDb = {
+      prepare() {
+        return {
+          bind() {
+            return { async run() { return { success: true, meta: { changes: 0 } }; } };
+          }
+        };
       }
     };
     await assert.rejects(
-      () => commitUsageEvent(partialDirectDb, 1, null, 'chat', false, env, { now: fixedNow }),
+      () => commitUsageEvent(zeroDirectDb, 1, null, 'chat', false, env, { now: fixedNow }),
       (e) => e.statusCode === 503 && e.code === 'QUOTA_COMMIT_FAILED'
     );
   });
@@ -982,19 +999,11 @@ describe('BIGI GPT Phase 6B-1 — Worker Core Remediation Suite', () => {
     }, env);
     assert.equal(dupReg.status, 409);
 
-    // 3. Session insert throws SQL error -> orphan user rolled back, 503 returned, NO token, retry succeeds
+    // 3. Session insert throws inside activation batch -> orphan PENDING user rolled back, 503 returned, NO token, retry succeeds
     const sessionThrowDb = {
-      prepare(sql) {
-        if (sql.includes('INSERT INTO sessions')) {
-          return {
-            bind() {
-              return {
-                async run() { throw new Error('SESSION_INSERT_BOOM'); }
-              };
-            }
-          };
-        }
-        return db.prepare(sql);
+      prepare: db.prepare.bind(db),
+      async batch() {
+        throw new Error('SESSION_INSERT_BOOM');
       }
     };
 
@@ -1019,19 +1028,21 @@ describe('BIGI GPT Phase 6B-1 — Worker Core Remediation Suite', () => {
     assert.ok(retryReg.json.token);
     assert.equal(sqlite.prepare(`SELECT COUNT(*) AS c FROM users WHERE email = 'rollback@example.com'`).get().c, 1);
 
-    // 4. Silent 0-row session insert -> treated as failure, orphan user rolled back, 503 returned
+    // 4. Silent 0-row session insert inside batch -> CHECK abort rolls back, orphan PENDING user rolled back, 503 returned
     const sessionZeroRowsDb = {
-      prepare(sql) {
-        if (sql.includes('INSERT INTO sessions')) {
-          return {
-            bind() {
-              return {
-                async run() { return { success: true, meta: { changes: 0 } }; }
-              };
-            }
-          };
+      prepare: db.prepare.bind(db),
+      async batch(statements) {
+        sqlite.exec('BEGIN;');
+        try {
+          const results = [{ success: true, results: [], meta: { changes: 0, last_row_id: 0 } }];
+          const info = statements[1]._stmt.run(...statements[1]._getParams());
+          results.push({ success: true, results: [], meta: { changes: Number(info.changes ?? 0) } });
+          sqlite.exec('COMMIT;');
+          return results;
+        } catch (err) {
+          try { sqlite.exec('ROLLBACK;'); } catch { /* ignore */ }
+          throw err;
         }
-        return db.prepare(sql);
       }
     };
 
@@ -1045,16 +1056,9 @@ describe('BIGI GPT Phase 6B-1 — Worker Core Remediation Suite', () => {
     assert.equal(zeroReg.json.token, undefined);
     assert.equal(sqlite.prepare(`SELECT COUNT(*) AS c FROM users WHERE email = 'zerorow@example.com'`).get().c, 0);
 
-    // 5. Both session insert AND compensating DELETE throw -> still safe 503, NO token, NO leaked SQL error
+    // 5. Both activation batch AND compensating DELETE throw -> user remains strictly PENDING (non-authenticatable!), safe 503, NO token
     const doubleFailDb = {
       prepare(sql) {
-        if (sql.includes('INSERT INTO sessions')) {
-          return {
-            bind() {
-              return { async run() { throw new Error('SESSION_DOUBLE_BOOM'); } };
-            }
-          };
-        }
         if (sql.includes('DELETE FROM users')) {
           return {
             bind() {
@@ -1063,6 +1067,9 @@ describe('BIGI GPT Phase 6B-1 — Worker Core Remediation Suite', () => {
           };
         }
         return db.prepare(sql);
+      },
+      async batch() {
+        throw new Error('SESSION_DOUBLE_BOOM');
       }
     };
 
@@ -1076,5 +1083,7 @@ describe('BIGI GPT Phase 6B-1 — Worker Core Remediation Suite', () => {
     assert.equal(doubleFailReg.json.token, undefined);
     assert.equal(doubleFailReg.text.includes('SESSION_DOUBLE_BOOM'), false);
     assert.equal(doubleFailReg.text.includes('DELETE_COMPENSATION_BOOM'), false);
+    const pendingRow = sqlite.prepare(`SELECT registration_state FROM users WHERE email = 'doublefail@example.com'`).get();
+    assert.equal(pendingRow.registration_state, 'PENDING');
   });
 });
